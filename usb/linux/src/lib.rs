@@ -99,7 +99,7 @@ fn controller(root_hub: &Path, bus_root: Option<&Path>) -> Option<String> {
     if target.file_name()? != root_hub.file_name()? || parent == bus_root? {
         return None;
     }
-    Some(parent.file_name()?.to_string_lossy().into_owned())
+    Some(parent.to_string_lossy().into_owned())
 }
 
 fn tt_mode(device_path: &Path, alternate: u8) -> Option<TtMode> {
@@ -657,7 +657,7 @@ mod tests {
         fs::remove_dir(f.0.join("usb1")).unwrap();
         fs::create_dir_all(f.0.join("tree/0000:02:00.0/usb1")).unwrap();
         std::os::unix::fs::symlink("tree/0000:02:00.0/usb1", f.0.join("usb1")).unwrap();
-        assert_eq!(f.scanned_device().controller.as_deref(), Some("0000:02:00.0"));
+        assert!(f.scanned_device().controller.unwrap().ends_with("/0000:02:00.0"));
     }
 
     #[test]

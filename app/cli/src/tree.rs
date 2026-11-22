@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 #[derive(Default)]
@@ -51,15 +51,7 @@ fn path_order(path: &str) -> Vec<(Option<u32>, &str)> {
     path.split(['-', '.']).map(|part| (part.parse().ok(), part)).collect()
 }
 
-fn controller_path(index: &Path, root: &str) -> Option<PathBuf> {
-    let physical_root = index.join(root).canonicalize().ok()?;
-    let parent = physical_root.parent()?;
-    // A flat fixture's root hubs are all children of the index. That does not
-    // imply they share a controller. Live sysfs resolves to physical parents.
-    (parent != index && physical_root.file_name()? == root).then(|| parent.to_owned())
-}
-
-fn controllers<'a>(usb: &'a Snapshot, sysfs: &Path) -> Vec<ControllerGroup<'a>> {
+fn controllers(usb: &Snapshot) -> Vec<ControllerGroup<'_>> {
     let mut buses = BTreeMap::<_, Bus<'_>>::new();
     for d in usb.devices.values() {
         if let Some(bus) = d.path.strip_prefix("usb") {
@@ -78,10 +70,9 @@ fn controllers<'a>(usb: &'a Snapshot, sysfs: &Path) -> Vec<ControllerGroup<'a>> 
 
     let mut buses: Vec<_> = buses.into_iter().collect();
     buses.sort_by_key(|(bus, _)| bus.parse::<u32>().ok());
-    let index = sysfs.canonicalize().ok();
     let mut groups = Vec::<ControllerGroup<'_>>::new();
     for (number, bus) in buses {
-        let path = bus.root.and_then(|root| controller_path(index.as_deref()?, &root.path));
+        let path = bus.root.and_then(|root| root.controller.as_ref().map(PathBuf::from));
         if let Some(group) = path.as_ref().and_then(|p| groups.iter_mut().find(|g| g.path.as_ref() == Some(p))) {
             group.buses.push((number, bus));
         } else {
@@ -158,9 +149,9 @@ fn translator_demand(tt: &TtReport) -> Option<String> {
     Some(format!("TT slow-side avg: {} of each translator's frame", loads.collect::<Vec<_>>().join(", ")))
 }
 
-pub fn show(out: &mut Output<'_>, usb: &Snapshot, sysfs: &Path) -> io::Result<()> {
+pub fn show(out: &mut Output<'_>, usb: &Snapshot) -> io::Result<()> {
     out.heading("USB topology · selected periodic demand (average % of link time; peak/headroom unknown)")?;
-    let groups = controllers(usb, sysfs);
+    let groups = controllers(usb);
     if groups.is_empty() {
         return out.heading("No USB devices found.");
     }
@@ -168,7 +159,7 @@ pub fn show(out: &mut Output<'_>, usb: &Snapshot, sysfs: &Path) -> io::Result<()
     let links = isols_budget::links(usb);
     let links: BTreeMap<_, _> = links.iter().map(|link| (link.path.as_str(), link)).collect();
     for group in groups {
-        let id = group.path.as_deref().map(Path::to_string_lossy);
+        let id = group.path.as_deref().map(|p| p.to_string_lossy());
         let name = group.path.as_ref().and_then(|p| p.file_name()).map(|s| s.to_string_lossy());
         let root_hubs = group.buses.iter().map(|(bus, _)| format!("usb{bus}")).collect();
         out.row(

@@ -120,7 +120,7 @@ impl Cli {
         }
         match view {
             View::Links => report::links(&mut out, &sample.usb)?,
-            View::Tree => tree::show(&mut out, &sample.usb, &self.sysfs)?,
+            View::Tree => tree::show(&mut out, &sample.usb)?,
             View::Endpoints => report::endpoints(&mut out, &sample, None)?,
             View::Explain { path, if_moved_to } => report::explain(&mut out, &sample, path, if_moved_to.as_deref())?,
             _ => unreachable!(),

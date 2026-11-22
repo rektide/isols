@@ -14,6 +14,7 @@ pub struct Snapshot {
 pub struct Device {
     pub path: String,
     pub product: Option<String>,
+    /// Stable grouping key within this snapshot: canonical sysfs controller directory on Linux.
     pub controller: Option<String>,
     pub speed_mbps: Option<f64>,
     pub max_ports: Option<u8>,
