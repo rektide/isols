@@ -143,3 +143,29 @@ fn human_report_escapes_device_supplied_terminal_controls() {
     assert!(!text.contains("\nlabel"));
     assert!(text.contains("Unexpected"));
 }
+
+#[cfg(unix)]
+#[test]
+fn invocation_name_selects_the_same_report_as_an_explicit_subcommand() {
+    use std::os::unix::process::CommandExt;
+    let bus = Bus::new();
+    for (name, view, args) in [
+        ("/some/watch-dir/usb-treemap", "tree", &[][..]),
+        ("explain-usb", "explain", &["1-3", "--if-moved-to", "1-1.2"][..]),
+        ("my-usb-watch", "watch", &["--count", "1"][..]),
+        ("/tree/watch/isols", "links", &[][..]),
+    ] {
+        let alias = Command::new(env!("CARGO_BIN_EXE_isols"))
+            .arg0(name)
+            .arg("--sysfs")
+            .arg(&bus.0)
+            .args(["--no-audio", "--format", "jsonl"])
+            .args(args)
+            .output()
+            .unwrap();
+        let explicit = bus.invoke(&[&["--format", "jsonl", view][..], args].concat());
+        assert!(explicit.status.success());
+        assert!(alias.status.success(), "{name}: {}", String::from_utf8_lossy(&alias.stderr));
+        assert_eq!(alias.stdout, explicit.stdout, "{name}");
+    }
+}

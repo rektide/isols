@@ -34,6 +34,16 @@ cargo run --release -- explain 1-3 --if-moved-to 1-1.2
 cargo run --release -- watch --interval-ms 500   # changes only, after initial state
 ```
 
+`isols` is one executable. If its invocation name contains `tree`, `explain`, or `watch`, it selects that subcommand automatically. Only the filename counts, so a directory named `watch` won't change what `./watch/isols` does. For example, after building with `cargo build --release`:
+
+```sh
+cd target/release
+for view in tree explain watch; do ln -s isols "isols-$view"; done
+./isols-tree --format jsonl      # same as ./isols tree --format jsonl
+./isols-explain 1-3              # same as ./isols explain 1-3
+./isols-watch --interval-ms 500  # same as ./isols watch --interval-ms 500
+```
+
 Use paths from **your** tree for `explain`. Each controller can own several logical root hubs, including separate USB 2 and SuperSpeed buses, and each root hub can have multiple ports. Controller grouping is useful for orientation; the time estimate belongs to a link, not the whole controller. Distinct ports can still face shared controller scheduling limits. Link estimates are averages of selected maximum demand. They do not measure actual traffic or establish admission headroom.
 
 Consider a USB audio output at `1-3`: its selected full-speed endpoint asks for up to **582 bytes every 1 ms**. Sending those bytes at 12 Mb/s takes 388 µs before overhead. Linux’s USB 2 timing model estimates **461 µs per 1,000 µs frame**, or **46% of that link’s time**, for the OUT transaction at maximum payload. Playing silence needn’t release any of that commitment. And the Bluetooth dongle at `1-1.4` contributes nothing to *that link*: its path goes through root port 1, not root port 3.
