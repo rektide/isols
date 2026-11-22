@@ -30,8 +30,7 @@ pub fn physical_width_bytes(format: &str) -> Option<u64> {
         "S8" | "U8" => Some(1),
         "S16_LE" | "S16_BE" | "U16_LE" | "U16_BE" => Some(2),
         "S18_3LE" | "S18_3BE" | "S20_3LE" | "S20_3BE" | "S24_3LE" | "S24_3BE" => Some(3),
-        "S24_LE" | "S24_BE" | "S32_LE" | "S32_BE" | "U32_LE" | "U32_BE" | "FLOAT_LE"
-        | "FLOAT_BE" => Some(4),
+        "S24_LE" | "S24_BE" | "S32_LE" | "S32_BE" | "U32_LE" | "U32_BE" | "FLOAT_LE" | "FLOAT_BE" => Some(4),
         "FLOAT64_LE" | "FLOAT64_BE" => Some(8),
         _ => None,
     }

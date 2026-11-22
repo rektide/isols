@@ -54,12 +54,7 @@ pub fn usb_cards(proc_asound: &Path) -> io::Result<Vec<UsbCard>> {
             Err(e) => return Err(e),
         };
         if let Some((bus, dev)) = busdev {
-            cards.push(UsbCard {
-                index,
-                bus,
-                dev,
-                path,
-            });
+            cards.push(UsbCard { index, bus, dev, path });
         }
     }
     cards.sort_by_key(|c| c.index);

@@ -99,16 +99,10 @@ pub fn substreams(pcm_dir: &Path) -> io::Result<Vec<Substream>> {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let Some(number) = name
-            .strip_prefix("sub")
-            .and_then(|rest| rest.parse::<u32>().ok())
-        else {
+        let Some(number) = name.strip_prefix("sub").and_then(|rest| rest.parse::<u32>().ok()) else {
             continue;
         };
-        found.push(Substream {
-            number,
-            path: entry.path(),
-        });
+        found.push(Substream { number, path: entry.path() });
     }
     found.sort_by_key(|s| s.number);
     Ok(found)
@@ -183,10 +177,7 @@ mod tests {
         assert_eq!(params.format.as_deref(), Some("S24_3LE"));
         assert_eq!(params.rate_hz, Some(48_000));
         assert_eq!(params.channels, Some(2));
-        assert_eq!(
-            params.complete(),
-            Some(("S24_3LE".to_string(), 48_000, 2))
-        );
+        assert_eq!(params.complete(), Some(("S24_3LE".to_string(), 48_000, 2)));
     }
 
     #[test]
@@ -242,10 +233,7 @@ mod tests {
         fs::write(pcm0p.join("sub1/hw_params"), RUNNING).unwrap();
 
         let pcms = pcm_dirs(&root.join("card3")).unwrap();
-        assert_eq!(
-            pcms.iter().map(|p| (p.device, p.letter)).collect::<Vec<_>>(),
-            vec![(0, 'c'), (0, 'p')]
-        );
+        assert_eq!(pcms.iter().map(|p| (p.device, p.letter)).collect::<Vec<_>>(), vec![(0, 'c'), (0, 'p')]);
         assert_eq!(pcms[1].direction, Direction::Playback);
 
         let subs = substreams(&pcms[1].path).unwrap();

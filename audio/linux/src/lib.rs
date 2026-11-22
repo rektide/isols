@@ -65,12 +65,9 @@ mod hw_params;
 mod usb;
 mod width;
 
-pub use cards::{card_index, parse_usbbus, usb_cards, UsbCard};
-pub use hw_params::{
-    parse_hw_params, parse_pcm_name, pcm_dirs, read_hw_params, substreams, Direction, HwParams,
-    PcmDir, Substream,
-};
-pub use usb::{node_index, NodeIndex};
+pub use cards::{UsbCard, card_index, parse_usbbus, usb_cards};
+pub use hw_params::{Direction, HwParams, PcmDir, Substream, parse_hw_params, parse_pcm_name, pcm_dirs, read_hw_params, substreams};
+pub use usb::{NodeIndex, node_index};
 pub use width::{nominal_bytes_per_ms, physical_width_bytes};
 
 use std::io;
@@ -157,10 +154,7 @@ pub fn streams(proc_asound: &Path, sys_usb_devices: &Path) -> io::Result<Vec<Str
                     channels,
                     format,
                     bytes_per_ms,
-                    pcm: format!(
-                        "card{}/pcm{}{}/sub{}",
-                        card.index, pcm.device, pcm.letter, sub.number
-                    ),
+                    pcm: format!("card{}/pcm{}{}/sub{}", card.index, pcm.device, pcm.letter, sub.number),
                 });
             }
         }
@@ -319,8 +313,7 @@ mod lib_tests {
     #[test]
     #[ignore = "requires a live ALSA/USB host; run with --ignored"]
     fn maps_live_host_topology() {
-        let streams =
-            streams(Path::new("/proc/asound"), Path::new("/sys/bus/usb/devices")).unwrap();
+        let streams = streams(Path::new("/proc/asound"), Path::new("/sys/bus/usb/devices")).unwrap();
         let mut identities: Vec<&str> = Vec::new();
         for s in &streams {
             assert!(!s.path.is_empty(), "every stream needs a USB node");
@@ -462,20 +455,11 @@ mod serialize_tests {
             Err(Tokens::unsupported())
         }
 
-        fn serialize_unit_variant(
-            self,
-            _name: &'static str,
-            _index: u32,
-            _variant: &'static str,
-        ) -> Result<(), TokenError> {
+        fn serialize_unit_variant(self, _name: &'static str, _index: u32, _variant: &'static str) -> Result<(), TokenError> {
             Err(Tokens::unsupported())
         }
 
-        fn serialize_newtype_struct<T: ?Sized + Serialize>(
-            self,
-            _name: &'static str,
-            value: &T,
-        ) -> Result<(), TokenError> {
+        fn serialize_newtype_struct<T: ?Sized + Serialize>(self, _name: &'static str, value: &T) -> Result<(), TokenError> {
             value.serialize(self)
         }
 
@@ -497,11 +481,7 @@ mod serialize_tests {
             Err(Tokens::unsupported())
         }
 
-        fn serialize_tuple_struct(
-            self,
-            _name: &'static str,
-            _len: usize,
-        ) -> Result<Self::SerializeTupleStruct, TokenError> {
+        fn serialize_tuple_struct(self, _name: &'static str, _len: usize) -> Result<Self::SerializeTupleStruct, TokenError> {
             Err(Tokens::unsupported())
         }
 
@@ -519,11 +499,7 @@ mod serialize_tests {
             Err(Tokens::unsupported())
         }
 
-        fn serialize_struct(
-            self,
-            name: &'static str,
-            len: usize,
-        ) -> Result<Self::SerializeStruct, TokenError> {
+        fn serialize_struct(self, name: &'static str, len: usize) -> Result<Self::SerializeStruct, TokenError> {
             self.push(format!("struct:{name}:{len}"))?;
             Ok(self)
         }
@@ -543,11 +519,7 @@ mod serialize_tests {
         type Ok = ();
         type Error = TokenError;
 
-        fn serialize_field<T: ?Sized + Serialize>(
-            &mut self,
-            key: &'static str,
-            value: &T,
-        ) -> Result<(), TokenError> {
+        fn serialize_field<T: ?Sized + Serialize>(&mut self, key: &'static str, value: &T) -> Result<(), TokenError> {
             self.0.push(format!("key:{key}"));
             value.serialize(&mut **self)
         }

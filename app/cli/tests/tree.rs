@@ -39,9 +39,11 @@ fn device(dir: &Path, product: &str, speed: &str, ports: &str, interfaces: &str)
 impl Sysfs {
     fn new() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-bus")
-            .join(format!("tree-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-bus").join(format!(
+            "tree-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::create_dir_all(root.join("devices")).unwrap();
         Self(root)
     }
@@ -186,17 +188,11 @@ fn flat_and_missing_root_hubs_have_separate_unknown_controllers() {
         assert!(row["id"].is_null());
         assert_eq!(row["root_hubs"], serde_json::json!([root]));
     }
-    let missing = rows
-        .iter()
-        .find(|row| row["type"] == "port" && row["data"]["path"] == "9-1")
-        .unwrap();
+    let missing = rows.iter().find(|row| row["type"] == "port" && row["data"]["path"] == "9-1").unwrap();
     assert_eq!(missing["data"]["parent"], "usb9");
     assert!(missing["data"]["device"].is_null());
     assert!(missing["data"]["link"].is_null());
-    let child = rows
-        .iter()
-        .find(|row| row["type"] == "port" && row["data"]["path"] == "9-1.2")
-        .unwrap();
+    let child = rows.iter().find(|row| row["type"] == "port" && row["data"]["path"] == "9-1.2").unwrap();
     assert_eq!(child["data"]["parent"], "9-1");
 }
 
@@ -227,17 +223,11 @@ fn explicit_tree_jsonl_has_routes_and_default_jsonl_still_reports_links() {
     assert_eq!(tree[0]["data"]["root_hubs"], serde_json::json!(["usb2", "usb10"]));
     assert_eq!(tree[1]["type"], "root_hub");
     assert_eq!(tree[1]["data"]["controller"], tree[0]["data"]["id"]);
-    let row = tree
-        .iter()
-        .find(|row| row["type"] == "port" && row["data"]["path"] == "2-2.2.1")
-        .unwrap();
+    let row = tree.iter().find(|row| row["type"] == "port" && row["data"]["path"] == "2-2.2.1").unwrap();
     assert_eq!(row["data"]["parent"], "2-2.2");
     assert_eq!(row["data"]["root_hub"], "usb2");
     assert_eq!(row["data"]["number"], 1);
-    let link = links
-        .iter()
-        .find(|link| link["type"] == "link" && link["data"]["path"] == "2-2.2.1")
-        .unwrap();
+    let link = links.iter().find(|link| link["type"] == "link" && link["data"]["path"] == "2-2.2.1").unwrap();
     assert_eq!(row["data"]["link"], link["data"]);
 }
 
@@ -262,17 +252,9 @@ fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     assert!(!port_line("2-10").contains("TT"));
 
     let rows = sys.rows(&["tree", "--format", "jsonl"]);
-    let link = |path: &str| {
-        &rows
-            .iter()
-            .find(|row| row["type"] == "port" && row["data"]["path"] == path)
-            .unwrap()["data"]["link"]
-    };
+    let link = |path: &str| &rows.iter().find(|row| row["type"] == "port" && row["data"]["path"] == path).unwrap()["data"]["link"];
     let translators = link("2-2")["tt"]["translators"].as_array().unwrap();
-    assert_eq!(
-        translators.iter().map(|tt| tt["port"].as_u64().unwrap()).collect::<Vec<_>>(),
-        [2, 10]
-    );
+    assert_eq!(translators.iter().map(|tt| tt["port"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 10]);
     assert!(translators[0]["devices"].as_array().unwrap().contains(&Value::from("2-2.2.1")));
     assert!(translators[0]["devices"].as_array().unwrap().contains(&Value::from("2-2.2.2")));
     let slow = link("2-2.2")["iso_modeled_us"].as_f64().unwrap();
