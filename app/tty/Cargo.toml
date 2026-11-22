@@ -1,0 +1,15 @@
+[package]
+name = "isols-tty"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+bombshurs-tty = { path = "../../../bombshurs/tty" }
+clap = { version = "4", features = ["derive"] }
+isols-budget = { path = "../../usb/budget" }
+isols-linux = { path = "../../usb/linux" }
+rustix = { version = "1", features = ["termios"] }
