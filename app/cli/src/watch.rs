@@ -97,6 +97,29 @@ mod tests {
     }
 
     #[test]
+    fn rate_change_in_same_usb_setting_only_changes_nominal_pcm() {
+        let stream = |rate| isols_alsa::Stream {
+            path: "1-3".into(),
+            direction: "playback".into(),
+            pcm: "card4/pcm0p/sub0".into(),
+            channels: 2,
+            rate_hz: rate,
+            format: "S24_3LE".into(),
+            bytes_per_ms: Some(f64::from(rate) * 6. / 1000.),
+        };
+        let sample = |rate| Sample {
+            usb: selected(582),
+            streams: vec![stream(rate)],
+        };
+        let mut bytes = Vec::new();
+        changes(&mut Output::new(Format::Jsonl, &mut bytes), 2, &sample(48000), &sample(96000)).unwrap();
+        let change: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(change["type"], "pcm_change");
+        assert_eq!(change["data"]["before"]["bytes_per_ms"], 288.0);
+        assert_eq!(change["data"]["after"]["bytes_per_ms"], 576.0);
+    }
+
+    #[test]
     fn alternate_switch_preserves_both_settings_and_detach_preserves_last_seen() {
         let old = Sample {
             usb: selected(294),
