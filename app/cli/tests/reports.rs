@@ -131,3 +131,15 @@ fn unchanged_poll_emits_no_changes() {
     assert!(rows.iter().any(|r| r["type"] == "device_change" && r["data"]["after"]["path"] == "1-3"));
     assert!(rows.iter().all(|r| r["sample"] == 1));
 }
+
+#[test]
+fn human_report_escapes_device_supplied_terminal_controls() {
+    let bus = Bus::new();
+    bus.attrs("1-3", &[("product", "Unexpected\x1b[2J\nlabel")]);
+    let report = bus.invoke(&["endpoints"]);
+    assert!(report.status.success());
+    let text = String::from_utf8(report.stdout).unwrap();
+    assert!(!text.contains('\x1b'));
+    assert!(!text.contains("\nlabel"));
+    assert!(text.contains("Unexpected"));
+}
