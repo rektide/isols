@@ -1,13 +1,17 @@
 ---
 type: ProjectOverview
 title: isols — USB periodic link budgets
-description: A proposed Rust CLI for tracing USB isochronous commitments to the links that carry them.
+description: A read-only Rust CLI for tracing selected USB periodic commitments to the links that carry them.
 resource: /README.md
 status: draft
 generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-22
 sources:
+  - resource: "opencode://ses_dfaa75c07ffe7KmG3lMezeXSbV"
+    title: Native implementation, Linux acquisition, reusable crates and controller-grouped reports
+  - resource: https://github.com/torvalds/linux/blob/4843f6873f7c4835e62f2c73ba0fd538e57a2f22/Documentation/ABI/stable/sysfs-bus-usb
+    title: Linux USB sysfs ABI, including active configuration, speed and cached descriptors
   - resource: "opencode://ses_dfaeeaf10ffex5QPRKiT18ipfS"
     title: Host USB topology, active TT modes, FiiO and X-Fi playback settings, and expected CLI behavior
   - resource: https://github.com/torvalds/linux/blob/4843f6873f7c4835e62f2c73ba0fd538e57a2f22/drivers/usb/core/hcd.c
@@ -20,7 +24,17 @@ sources:
 
 # isols
 
-Which USB link is short on scheduled time, and which devices are asking for it? `isols` is a planned read-only Linux CLI in Rust. Its default view will show **estimated committed time per link**, with the endpoints that contribute to it. This README describes the proposed tool.
+Which USB link is short on scheduled time, and which devices are asking for it? `isols` traces selected isochronous and interrupt endpoints to the links that carry them. Run it on Linux without opening a USB device or changing its settings.
+
+```sh
+cargo run --release                             # human topology tree
+cargo run --release -- links                     # rank links by average modeled commitment
+cargo run --release -- endpoints --format jsonl  # selected ceilings and active PCM formats
+cargo run --release -- explain 1-3 --if-moved-to 1-1.2
+cargo run --release -- watch --interval-ms 500   # changes only, after initial state
+```
+
+Use paths from **your** tree for `explain`. Each controller can own several logical root hubs, including separate USB 2 and SuperSpeed buses, and each root hub can have multiple ports. Controller grouping is useful for orientation; the time estimate belongs to a link, not the whole controller. Distinct ports can still face shared controller scheduling limits. Link estimates are averages of selected maximum demand. They do not measure actual traffic or establish admission headroom.
 
 Consider a USB audio output at `1-3`: its selected full-speed endpoint asks for up to **582 bytes every 1 ms**. Sending those bytes at 12 Mb/s takes 388 µs before overhead. Linux’s USB 2 timing model estimates **461 µs per 1,000 µs frame**, or **46% of that link’s time**, for the OUT transaction at maximum payload. Playing silence needn’t release any of that commitment. And the Bluetooth dongle at `1-1.4` contributes nothing to *that link*: its path goes through root port 1, not root port 3.
 
@@ -46,7 +60,7 @@ For endpoints with different intervals, report the average as the sum of each tr
 
 ## Would moving my DAC to the hub help?
 
-This is a question `isols` should answer before you start swapping cables. In the example snapshot the FiiO is directly on `1-3`. Suppose you move it to vacant port 2 of the 480 Mb/s hub at `1-1`, next to the Bluetooth adapter on port 4. A **transaction translator (TT)** buffers data so the host can use the fast uplink while the slower downstream transaction takes place. The DAC still runs at 12 Mb/s. Here is the proposed output for that **hypothetical move**, showing just the DAC’s contribution:
+In the example snapshot the FiiO is directly on `1-3`. Suppose you move it to vacant port 2 of the 480 Mb/s hub at `1-1`, next to the Bluetooth adapter on port 4. A **transaction translator (TT)** buffers data so the host can use the fast uplink while the slower downstream transaction takes place. The DAC still runs at 12 Mb/s. Here is how to read that **hypothetical move**, isolating the DAC’s contribution:
 
 ```text
 isols explain 1-3 --if-moved-to 1-1.2
@@ -81,17 +95,55 @@ In the example snapshot, both the FiiO and the Creative X-Fi played **48 kHz × 
 
 This gives `watch` a concrete test: switching the FiiO from 48 to 96 kHz at 24-bit stereo should change nominal PCM while leaving the USB commitment unchanged. Making the same switch on the X-Fi should change both. Selecting the FiiO’s 16-bit stereo setting instead should lower its OUT ceiling to 388 B/ms. Label nominal PCM as calculated from the active hardware format, not as measured bus traffic.
 
-## Proposed views
+## Views
 
 | Command | Question it answers |
 | --- | --- |
-| `isols` | Which links carry the most periodic time? Show µs, interval, and % of link time; identify the model used. |
-| `isols tree` | Which ports share an upstream link or translator? Where would moving a device change its path? |
+| `isols links` | Which links carry the most periodic time? Show µs, interval, and % of link time; identify the model used. |
+| `isols tree` | Which controllers, root hubs, ports, and translators carry the traffic? |
 | `isols explain PATH --if-moved-to PORT` | For the same endpoint setting, which links and translators would gain or lose that demand? Label predictions and unknowns. |
 | `isols endpoints` | Which interface, alternate setting, endpoint address, and direction account for the bytes per interval? |
 | `isols watch` | What changed when a stream started, a headset switched modes, or a device disappeared? |
 
-Start with Linux sysfs topology, negotiated speeds, active `ep_*` entries and binary USB descriptors. Keep **advertised modes**, **selected commitments**, and **observed traffic** distinct. Optional traffic sampling via `usbmon` can report completed payload bytes over a stated window; it cannot measure exact time on the wire. An unavailable controller counter must not turn into a displayed `0%`.
+### Linux acquisition and library use
+
+`/sys/bus/usb/devices` is a kernel-provided index of USB device and interface symlinks. The [USB sysfs ABI](https://github.com/torvalds/linux/blob/4843f6873f7c4835e62f2c73ba0fd538e57a2f22/Documentation/ABI/stable/sysfs-bus-usb) documents active configuration, cached descriptors and negotiated speed; libusb itself is a listed consumer. The active interface and `ep_*` attributes are Linux-specific. This is a good interface for a read-only Linux inspector: udev would help *notify* on hotplug, but enumeration alone doesn't tell us the selected endpoint commitments. No `lsusb` subprocess, libusb claim, udev daemon or usbmon permission is required. A scan spans multiple file reads; hotplug or a setting change can yield an incomplete snapshot.
+
+| Package | Reusable entry point |
+| --- | --- |
+| [`isols-usb`](usb/model/src/lib.rs) | `Snapshot`, `Device`, `Endpoint`: ordinary Rust values with Serde support |
+| [`isols-linux`](usb/linux/src/lib.rs) | `scan(&Path)` reads a USB bus directory, including one supplied as a fixture |
+| [`isols-budget`](usb/budget/src/lib.rs) | `links(&Snapshot)` and `moved(&Snapshot, from, to)` calculate routes without performing I/O |
+| [`isols-alsa`](audio/linux/src/lib.rs) | `streams(proc_asound, sys_usb_devices)` joins selected USB PCM streams to USB paths |
+| [`isols`](app/cli/src/main.rs) | Human reports, JSON Lines, polling and shell completions |
+
+For example, a Rust consumer with path dependencies on `usb/linux` and `usb/budget` can compare placements in memory:
+
+```rust
+let current = isols_linux::scan(std::path::Path::new("/sys/bus/usb/devices"))?;
+let prediction = isols_budget::moved(&current, "1-3", "1-1.2")?;
+for link in isols_budget::links(&prediction) {
+    println!("{}", link.path);
+}
+```
+
+`--format jsonl` emits one JSON object per line: `schema` (currently `1`), `type`, and `data`. The default JSONL view is ranked links; `tree --format jsonl` emits controller, root-hub and port records. `explain` adds `scenario`; `watch` adds a one-based `sample` index and reports before/after values on changes. Warnings are records too. A link's `estimated_us_per_ms` is `null` unless all its demand is modeled. ISO/interrupt subtotals and each contributor's `basis` distinguish modeled time, payload-only bounds, and unaccounted demand. For example:
+
+```sh
+isols endpoints --format jsonl | jq -c 'select(.type == "endpoint") | .data | {path, direction, bytes, interval_us}'
+```
+
+Tune polling with `watch --interval-ms N`; `--count N` bounds the number of scans. `--no-audio` skips procfs enrichment; `--sysfs DIR` and `--asound DIR` select other roots. `watch` can miss short-lived states between polls. This version does not sample traffic via usbmon or inspect rejected settings or controller placement.
+
+### Terminal rendering
+
+The default tree, ranked reports and JSONL are native Rust and work in a pipe. The optional [`app/tty`](app/tty/Cargo.toml) program uses the same scanner and budget library with the renderer from the sibling `../bombshurs/tty` checkout. Build it explicitly:
+
+```sh
+cargo run --release --manifest-path app/tty/Cargo.toml -- --help
+```
+
+Bombshurs at `95cc3637b116` builds bundled C11 code from its Rust `tty/build.rs`. It runs natively, without Wasm or JavaScript. Its layout engine supports cell diffs; this consumer uses bounded line-mode frames and `--watch` skips unchanged frames. A one-shot topology tree needs neither. The separate manifest lets you edit and measure the local renderer while keeping the main workspace buildable on its own.
 
 ## When Linux says no
 
