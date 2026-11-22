@@ -1,7 +1,7 @@
 //! Read-only snapshots of the active Linux USB sysfs topology.
 
 use isols_usb::{Device, Endpoint, Kind, Snapshot, TtMode};
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{cell::LazyCell, collections::BTreeMap, fs, io, path::Path};
 
 fn text(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
@@ -21,47 +21,134 @@ fn device_name(s: &str) -> bool {
     };
     !bus.is_empty() && bus.bytes().all(|b| b.is_ascii_digit()) && ports.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p != "0")
 }
-fn interface_owner(s: &str) -> Option<String> {
+fn interface_name(s: &str) -> Option<(String, u8, u8)> {
     let (name, suffix) = s.split_once(':')?;
     let (config, iface) = suffix.split_once('.')?;
-    if config.is_empty() || iface.is_empty() || !config.bytes().all(|b| b.is_ascii_digit()) || !iface.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if let Some((bus, "0")) = name.split_once('-') {
-        return Some(format!("usb{bus}"));
-    }
-    device_name(name).then(|| name.to_owned())
+    let owner = match name.split_once('-') {
+        Some((bus, "0")) if device_name(&format!("usb{bus}")) => format!("usb{bus}"),
+        Some(_) if device_name(name) => name.to_owned(),
+        _ => return None,
+    };
+    Some((owner, config.parse().ok()?, iface.parse().ok()?))
 }
 fn incomplete(device: &mut Device, warnings: &mut Vec<String>, message: impl AsRef<str>) {
     device.complete = false;
     warnings.push(format!("{}: {}", device.path, message.as_ref()));
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct InterfaceState {
+    number: u8,
+    alternate: u8,
+    count: usize,
+}
+
+fn interface_state(path: &Path) -> Option<InterfaceState> {
+    Some(InterfaceState {
+        number: u8::try_from(hex(&path.join("bInterfaceNumber"))?).ok()?,
+        alternate: dec(&path.join("bAlternateSetting"))?,
+        count: usize::from(u8::try_from(hex(&path.join("bNumEndpoints"))?).ok()?),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct DeviceState {
+    config: Option<u8>,
+    count: Option<u8>,
+    address: Option<u8>,
+}
+
+fn device_state(path: &Path) -> DeviceState {
+    DeviceState {
+        config: dec(&path.join("bConfigurationValue")),
+        count: dec(&path.join("bNumInterfaces")),
+        address: dec(&path.join("devnum")),
+    }
+}
+
+fn invalidate(endpoints: &mut [Endpoint]) {
+    for ep in endpoints {
+        ep.bytes = None;
+        ep.interval_us = None;
+        ep.transactions = 0;
+    }
+}
+
+fn finish_interface(device: &mut Device, warnings: &mut Vec<String>, path: &Path, state: InterfaceState, first: usize) -> bool {
+    if interface_state(path) == Some(state) {
+        return true;
+    }
+    incomplete(device, warnings, format!("{}: active interface changed during scan", path.display()));
+    invalidate(&mut device.endpoints[first..]);
+    false
+}
+
+fn finish_device(device: &mut Device, warnings: &mut Vec<String>, path: &Path, state: DeviceState) {
+    if device_state(path) != state {
+        incomplete(device, warnings, "device or active configuration changed during scan");
+        invalidate(&mut device.endpoints);
+        device.tt = None;
+    }
+}
+
+fn controller(root_hub: &Path, bus_root: Option<&Path>) -> Option<String> {
+    let target = fs::canonicalize(root_hub).ok()?;
+    let parent = target.parent()?;
+    // The bus view symlinks to a root hub under its host controller in the
+    // device tree. Flat sysfs fixtures do not have this information.
+    if target.file_name()? != root_hub.file_name()? || parent == bus_root? {
+        return None;
+    }
+    Some(parent.file_name()?.to_string_lossy().into_owned())
+}
+
+fn tt_mode(device_path: &Path, alternate: u8) -> Option<TtMode> {
+    // hub.c selects by bDeviceProtocol. In particular, a single-TT hub's
+    // interface can report protocol 00 (e.g. Linux xHCI root hubs) or 01.
+    match hex(&device_path.join("bDeviceProtocol"))? {
+        1 => Some(TtMode::Single),
+        2 => match alternate {
+            1 => Some(TtMode::Multi),
+            // hub.c keeps a single TT if selecting alternate 1 fails.
+            0 => Some(TtMode::Single),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Read the directory normally mounted at `/sys/bus/usb/devices`.
 /// A device's `complete` flag is false when active demand could not be fully read.
 pub fn scan(root: &Path) -> io::Result<Snapshot> {
     let mut names = Vec::new();
+    let mut interfaces: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for entry in fs::read_dir(root)? {
-        names.push(entry?.file_name().to_string_lossy().into_owned());
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if let Some((owner, config, number)) = interface_name(&name) {
+            interfaces.entry(owner).or_default().push((name, config, number));
+        } else if device_name(&name) {
+            names.push(name);
+        }
     }
     names.sort();
+    let bus_root = fs::canonicalize(root).ok();
+    let controllers: BTreeMap<_, _> = names
+        .iter()
+        .filter_map(|n| {
+            let bus = n.strip_prefix("usb")?;
+            controller(&root.join(n), bus_root.as_deref()).map(|c| (bus, c))
+        })
+        .collect();
     let mut devices = BTreeMap::new();
     let mut warnings = Vec::new();
-    for name in names.iter().filter(|n| device_name(n)) {
+    for name in &names {
         let p = root.join(name);
         let speed_mbps = dec::<f64>(&p.join("speed")).filter(|s| s.is_finite() && *s > 0.0);
-        let root_hub = if name.starts_with("usb") {
-            name.clone()
-        } else {
-            format!("usb{}", name.split_once('-').unwrap().0)
-        };
-        let controller = fs::canonicalize(root.join(root_hub))
-            .ok()
-            .and_then(|p| p.parent()?.file_name().map(|s| s.to_string_lossy().into_owned()));
+        let bus = name.strip_prefix("usb").unwrap_or_else(|| name.split_once('-').unwrap().0);
         let mut d = Device {
             path: name.clone(),
             product: text(&p.join("product")),
-            controller,
+            controller: controllers.get(bus).cloned(),
             speed_mbps,
             max_ports: dec(&p.join("maxchild")),
             tt: None,
@@ -71,43 +158,41 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
         if speed_mbps.is_none() {
             incomplete(&mut d, &mut warnings, "missing or invalid negotiated speed");
         }
-        let config = dec::<u8>(&p.join("bConfigurationValue"));
-        let count = dec::<usize>(&p.join("bNumInterfaces"));
-        if config.is_none() || count.is_none() {
+        let state = device_state(&p);
+        if state.config.is_none() || state.count.is_none() {
             incomplete(&mut d, &mut warnings, "missing active configuration or interface count");
         }
-        let matching: Vec<_> = names.iter().filter(|n| interface_owner(n).as_deref() == Some(name)).collect();
-        if count.is_some_and(|n| n != matching.len()) {
-            incomplete(&mut d, &mut warnings, "active interface count changed or is incomplete");
-        }
-        let descriptors = fs::read(p.join("descriptors")).ok();
-        for iface_name in matching {
-            let ip = root.join(iface_name);
-            let Some(configuration) = config else {
-                continue;
-            };
-            let suffix_config = iface_name
-                .split_once(':')
-                .and_then(|(_, s)| s.split_once('.'))
-                .and_then(|(s, _)| s.parse::<u8>().ok());
-            if suffix_config != Some(configuration) {
+        let mut matching = interfaces.remove(name).unwrap_or_default();
+        matching.sort_unstable();
+        let descriptors = LazyCell::new(|| {
+            let config = state.config?;
+            let data = fs::read(p.join("descriptors")).ok()?;
+            Some(WireDescriptors::parse(&data, config))
+        });
+        let mut active = 0;
+        for (iface_name, configuration, number) in matching {
+            if state.config != Some(configuration) {
                 incomplete(&mut d, &mut warnings, format!("{iface_name}: configuration mismatch"));
                 continue;
             }
-            let interface = hex(&ip.join("bInterfaceNumber")).and_then(|x| u8::try_from(x).ok());
-            let alternate = dec::<u8>(&ip.join("bAlternateSetting"));
-            let endpoint_count = hex(&ip.join("bNumEndpoints")).map(usize::from);
-            let (Some(interface), Some(alternate), Some(endpoint_count)) = (interface, alternate, endpoint_count) else {
+            active += 1;
+            let ip = root.join(&iface_name);
+            let Some(iface) = interface_state(&ip) else {
                 incomplete(&mut d, &mut warnings, format!("{iface_name}: missing active interface attributes"));
                 continue;
             };
-            if hex(&ip.join("bInterfaceClass")) == Some(9) && d.speed_mbps == Some(480.0) {
-                d.tt = match hex(&ip.join("bInterfaceProtocol")) {
-                    Some(1) => Some(TtMode::Single),
-                    Some(2) => Some(TtMode::Multi),
-                    _ => None,
-                };
+            let InterfaceState {
+                number: interface,
+                alternate,
+                count: endpoint_count,
+            } = iface;
+            if interface != number {
+                incomplete(&mut d, &mut warnings, format!("{iface_name}: interface number mismatch"));
+                continue;
             }
+            let hub = interface == 0 && d.speed_mbps == Some(480.0) && hex(&ip.join("bInterfaceClass")) == Some(9);
+            let tt = hub.then(|| tt_mode(&p, alternate)).flatten();
+            let first = d.endpoints.len();
             let entries = match fs::read_dir(&ip) {
                 Ok(v) => v,
                 Err(_) => {
@@ -129,7 +214,7 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
                 incomplete(&mut d, &mut warnings, format!("{iface_name}: endpoint count changed or is incomplete"));
             }
             for ep in eps {
-                let attrs = hex(&ep.join("bmAttributes"));
+                let attrs = hex(&ep.join("bmAttributes")).and_then(|v| u8::try_from(v).ok());
                 let Some(attrs) = attrs else {
                     incomplete(&mut d, &mut warnings, format!("{}: missing endpoint type", ep.display()));
                     continue;
@@ -146,20 +231,21 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
                     incomplete(&mut d, &mut warnings, format!("{}: missing periodic endpoint attributes", ep.display()));
                     continue;
                 };
-                let packet_bytes = raw & 0x7ff;
-                let high_speed = d.speed_mbps == Some(480.0);
-                let super_speed = d.speed_mbps.is_some_and(|s| s >= 5000.0);
-                let transactions = if high_speed { (((raw >> 11) & 3) + 1) as u8 } else { 1 };
+                let path_address = ep
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("ep_"))
+                    .and_then(|s| u8::from_str_radix(s, 16).ok());
+                if path_address != Some(address) || address & 0x0f == 0 || address & 0x70 != 0 {
+                    incomplete(&mut d, &mut warnings, format!("{}: endpoint address mismatch or invalid", ep.display()));
+                    continue;
+                }
+                let (bytes, transactions) = payload(d.speed_mbps, attrs, raw, interval, address, || {
+                    let descriptors = descriptors.as_ref()?;
+                    let endpoint = descriptors.endpoints.get(&(interface, alternate, address))?.as_ref()?;
+                    Some((endpoint, descriptors.version))
+                });
                 let interval_us = d.speed_mbps.and_then(|speed| interval_us(speed, &kind, interval));
-                let bytes = if super_speed {
-                    descriptors
-                        .as_deref()
-                        .and_then(|data| companion(data, configuration, interface, alternate, address, raw, interval, attrs as u8))
-                } else if d.speed_mbps.is_some() && (!high_speed || transactions <= 3) {
-                    Some(u32::from(packet_bytes) * u32::from(transactions))
-                } else {
-                    None
-                };
                 if bytes.is_none() || interval_us.is_none() {
                     incomplete(&mut d, &mut warnings, format!("{}: unknown periodic demand", ep.display()));
                 }
@@ -171,28 +257,18 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
                     kind,
                     bytes,
                     interval_us,
-                    packet_bytes,
+                    packet_bytes: raw & 0x7ff,
                     transactions,
                 });
             }
-            // Detect an alternate switch during endpoint enumeration.
-            if dec::<u8>(&ip.join("bAlternateSetting")) != Some(alternate) {
-                incomplete(&mut d, &mut warnings, format!("{iface_name}: alternate changed during scan"));
-                for e in &mut d.endpoints {
-                    if e.interface == interface {
-                        e.bytes = None;
-                        e.interval_us = None;
-                    }
-                }
+            if finish_interface(&mut d, &mut warnings, &ip, iface, first) && hub {
+                d.tt = tt;
             }
         }
-        if dec::<u8>(&p.join("bConfigurationValue")) != config {
-            incomplete(&mut d, &mut warnings, "configuration changed during scan");
-            for e in &mut d.endpoints {
-                e.bytes = None;
-                e.interval_us = None;
-            }
+        if state.count.is_some_and(|n| usize::from(n) != active) {
+            incomplete(&mut d, &mut warnings, "active interface count changed or is incomplete");
         }
+        finish_device(&mut d, &mut warnings, &p, state);
         devices.insert(name.clone(), d);
     }
     Ok(Snapshot { devices, warnings })
@@ -217,49 +293,155 @@ fn interval_us(speed: f64, kind: &Kind, interval: u8) -> Option<u32> {
     None
 }
 
-// Find a companion immediately following the matching active endpoint. The
-// extended companion's dwBytesPerInterval supersedes the 16-bit field.
-fn companion(data: &[u8], config: u8, interface: u8, alternate: u8, address: u8, packet: u16, interval: u8, attrs: u8) -> Option<u32> {
-    let mut pos = 0;
-    let mut selected_config = false;
-    let mut selected_interface = false;
-    let mut found = false;
-    while pos + 2 <= data.len() {
-        let len = data[pos] as usize;
-        if len < 2 || pos + len > data.len() {
+const PACKET_MASK: u16 = 0x07ff;
+const HS_MULT_MASK: u16 = 0x1800;
+
+fn payload<'a>(
+    speed: Option<f64>,
+    attrs: u8,
+    sysfs_packet: u16,
+    interval: u8,
+    address: u8,
+    wire: impl FnOnce() -> Option<(&'a WireEndpoint, Option<u16>)>,
+) -> (Option<u32>, u8) {
+    let periodic = || {
+        let (endpoint, version) = wire()?;
+        // sysfs represents the kernel's selected, potentially fixed-up
+        // endpoint. Don't silently combine it with conflicting raw fields.
+        (endpoint.attrs == attrs && endpoint.packet & PACKET_MASK == sysfs_packet && endpoint.interval == interval).then_some((endpoint, version))
+    };
+    match speed {
+        Some(1.5 | 12.0) if sysfs_packet <= PACKET_MASK => (Some(u32::from(sysfs_packet)), 1),
+        Some(480.0) => {
+            // Linux endpoint.c uses usb_endpoint_maxp(), hiding bits 12:11.
+            // A nonzero field means the sysfs implementation exposed the raw
+            // value. Otherwise only the selected binary descriptor tells us
+            // whether these bits really encode one transaction or were masked.
+            let packet = if sysfs_packet & HS_MULT_MASK != 0 {
+                Some(sysfs_packet)
+            } else {
+                periodic().and_then(|(endpoint, version)| {
+                    // eUSB2 HS isochronous IN uses packet size zero as a
+                    // sentinel for a different companion, not zero demand.
+                    if endpoint.packet == 0 && attrs & 3 == 1 && address & 0x80 != 0 && version == Some(0x0220) {
+                        None
+                    } else {
+                        Some(endpoint.packet)
+                    }
+                })
+            };
+            if let Some(packet) = packet.filter(|p| p & !(PACKET_MASK | HS_MULT_MASK) == 0) {
+                let transactions = ((packet & HS_MULT_MASK) >> 11) as u8 + 1;
+                if transactions <= 3 {
+                    return (Some(u32::from(packet & PACKET_MASK) * u32::from(transactions)), transactions);
+                }
+            }
+            // The shared model has a non-optional HS transaction count. No
+            // valid HS count is zero; use that sentinel with `bytes: None`.
+            (None, 0)
+        }
+        Some(speed) if speed >= 5000.0 => (periodic().and_then(|(endpoint, _)| endpoint.ss_bytes(speed)), 1),
+        _ => (None, 0),
+    }
+}
+
+fn take_descriptor<'a>(data: &mut &'a [u8]) -> Option<&'a [u8]> {
+    let len = usize::from(*data.first()?);
+    if len < 2 || len > data.len() {
+        return None;
+    }
+    let (descriptor, rest) = data.split_at(len);
+    *data = rest;
+    Some(descriptor)
+}
+
+#[derive(Default)]
+struct WireDescriptors {
+    version: Option<u16>,
+    endpoints: BTreeMap<(u8, u8, u8), Option<WireEndpoint>>,
+}
+
+impl WireDescriptors {
+    fn parse(mut data: &[u8], config: u8) -> Self {
+        let mut result = Self::default();
+        // Linux sysfs.c concatenates the device descriptor and each raw
+        // configuration. The kernel may export less than raw wTotalLength
+        // after truncating damaged data, so don't blindly seek by that length.
+        while let Some(desc) = take_descriptor(&mut data) {
+            match desc[1] {
+                1 if desc.len() >= 18 => result.version = Some(u16::from_le_bytes([desc[2], desc[3]])),
+                2 if desc.len() >= 9 && desc[5] == config => {
+                    let total = usize::from(u16::from_le_bytes([desc[2], desc[3]]));
+                    let rest_len = total.saturating_sub(desc.len()).min(data.len());
+                    result.read_config(&data[..rest_len]);
+                    // Like usb_set_configuration(), use the first match.
+                    break;
+                }
+                _ => (),
+            }
+        }
+        result
+    }
+
+    fn read_config(&mut self, mut data: &[u8]) {
+        let mut interface = None;
+        while let Some(desc) = take_descriptor(&mut data) {
+            match desc[1] {
+                // Device, configuration or other-speed configuration: never
+                // attach subsequent interfaces/endpoints to this config.
+                1 | 2 | 7 => break,
+                4 => interface = (desc.len() >= 9).then(|| (desc[2], desc[3])),
+                5 if desc.len() >= 7 => {
+                    let Some((number, alternate)) = interface else { continue };
+                    let endpoint = WireEndpoint::read(desc, data);
+                    self.endpoints
+                        .entry((number, alternate, desc[2]))
+                        .and_modify(|value| *value = None)
+                        .or_insert(Some(endpoint));
+                }
+                _ => (),
+            }
+        }
+    }
+}
+
+struct WireEndpoint {
+    attrs: u8,
+    packet: u16,
+    interval: u8,
+    companion: Option<(u8, u16)>,
+    extended_bytes: Option<u32>,
+}
+
+impl WireEndpoint {
+    fn read(desc: &[u8], mut rest: &[u8]) -> Self {
+        let ss = take_descriptor(&mut rest).filter(|d| d[1] == 0x30 && d.len() >= 6);
+        let ssp = ss
+            .filter(|d| d[3] & 0x80 != 0)
+            .and_then(|_| take_descriptor(&mut rest))
+            .filter(|d| d[1] == 0x31 && d.len() >= 8);
+        Self {
+            attrs: desc[3],
+            packet: u16::from_le_bytes([desc[4], desc[5]]),
+            interval: desc[6],
+            companion: ss.map(|d| (d[3], u16::from_le_bytes([d[4], d[5]]))),
+            extended_bytes: ssp.map(|d| u32::from_le_bytes([d[4], d[5], d[6], d[7]])),
+        }
+    }
+
+    fn ss_bytes(&self, speed: f64) -> Option<u32> {
+        let (attrs, bytes) = self.companion?;
+        if self.packet > PACKET_MASK {
             return None;
         }
-        let d = &data[pos..pos + len];
-        match d[1] {
-            2 if len >= 9 => {
-                selected_config = d[5] == config;
-                selected_interface = false;
-            }
-            4 if len >= 9 => selected_interface = selected_config && d[2] == interface && d[3] == alternate,
-            5 if len >= 7 => {
-                found = selected_interface && d[2] == address && d[3] == attrs && u16::from_le_bytes([d[4], d[5]]) == packet && d[6] == interval;
-            }
-            0x30 if found && len >= 6 => {
-                let ordinary = u16::from_le_bytes([d[4], d[5]]) as u32;
-                // USB 3.2 SSP isochronous companion presence is bit 7.
-                if d[3] & 0x80 != 0 {
-                    let next = pos + len;
-                    if next + 8 > data.len() || data[next] < 8 || data[next + 1] != 0x31 || next + data[next] as usize > data.len() {
-                        return None;
-                    }
-                    return Some(u32::from_le_bytes(data[next + 4..next + 8].try_into().ok()?));
-                }
-                return Some(ordinary);
-            }
-            _ => {
-                if found {
-                    return None;
-                }
-            }
+        // Only isochronous endpoints use the SSP flag. If set, the extended
+        // companion must immediately follow and supersedes the 16-bit field.
+        if self.attrs & 3 == 1 && attrs & 0x80 != 0 {
+            (speed >= 10_000.0).then_some(self.extended_bytes).flatten()
+        } else {
+            Some(u32::from(bytes))
         }
-        pos += len;
     }
-    None
 }
 
 #[cfg(test)]
@@ -270,6 +452,24 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+    fn config(configuration: u8, body: &[u8]) -> Vec<u8> {
+        let [lo, hi] = u16::try_from(9 + body.len()).unwrap().to_le_bytes();
+        let mut data = vec![9, 2, lo, hi, 1, configuration, 0, 0x80, 0];
+        data.extend_from_slice(body);
+        data
+    }
+    fn interface(number: u8, alternate: u8) -> [u8; 9] {
+        [9, 4, number, alternate, 1, 1, 0, 0, 0]
+    }
+    fn endpoint(addr: u8, attrs: u8, packet: u16, interval: u8) -> [u8; 7] {
+        let [lo, hi] = packet.to_le_bytes();
+        [7, 5, addr, attrs, lo, hi, interval]
+    }
+    fn body(number: u8, alternate: u8, addr: u8, packet: u16, interval: u8) -> Vec<u8> {
+        let mut bytes = interface(number, alternate).to_vec();
+        bytes.extend(endpoint(addr, 1, packet, interval));
+        bytes
+    }
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -297,6 +497,9 @@ mod tests {
             self.write("1-1:1.0/ep_81/wMaxPacketSize", "0246");
             self.write("1-1:1.0/ep_81/bInterval", "01");
         }
+        fn scanned_device(&self) -> Device {
+            scan(&self.0).unwrap().devices.remove("1-1").unwrap()
+        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
@@ -318,34 +521,169 @@ mod tests {
         assert!(!s.warnings.is_empty());
     }
     #[test]
-    fn active_hub_tt_and_high_bandwidth() {
+    fn masked_high_speed_reads_only_the_selected_endpoint() {
         let f = Fixture::new();
         f.device("480");
-        f.write("1-1:1.0/bInterfaceClass", "09");
-        f.write("1-1:1.0/bInterfaceProtocol", "02");
-        f.write("1-1:1.0/ep_81/wMaxPacketSize", "1400");
+        f.write("1-1:1.0/ep_81/wMaxPacketSize", "0400");
         f.write("1-1:1.0/ep_81/bInterval", "04");
-        let s = scan(&f.0).unwrap();
-        let d = &s.devices["1-1"];
-        assert!(matches!(d.tt, Some(TtMode::Multi)));
+        let mut raw = vec![18, 1, 0, 2, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
+        raw.extend(config(2, &body(0, 1, 0x81, 0x0400, 4)));
+        let mut selected = body(0, 0, 0x81, 0x0400, 4);
+        selected.extend(body(1, 1, 0x81, 0x0400, 4));
+        selected.extend(body(0, 1, 0x82, 0x0c00, 4));
+        selected.extend([3, 0x24, 0]); // class-specific descriptor
+        selected.extend(endpoint(0x81, 1, 0x1400, 4));
+        raw.extend(config(1, &selected));
+        f.write("1-1/descriptors", raw);
+        let d = f.scanned_device();
+        assert!(d.complete);
+        assert_eq!(d.endpoints.len(), 1);
+        let ep = &d.endpoints[0];
+        assert_eq!((ep.configuration, ep.interface, ep.alternate, ep.address), (1, 0, 1, 0x81));
+        assert_eq!((ep.packet_bytes, ep.transactions, ep.bytes, ep.interval_us), (1024, 3, Some(3072), Some(1000)));
+    }
+
+    #[test]
+    fn high_speed_unknown_is_not_one_transaction() {
+        let f = Fixture::new();
+        f.device("480");
+        let d = f.scanned_device();
+        assert!(!d.complete);
+        assert_eq!(d.endpoints[0].bytes, None);
+        assert_eq!(d.endpoints[0].transactions, 0);
+        for (packet, interval) in [(0x1247, 1), (0x1246, 2), (0x1a46, 1)] {
+            f.write("1-1/descriptors", config(1, &body(0, 1, 0x81, packet, interval)));
+            assert_eq!(f.scanned_device().endpoints[0].bytes, None);
+        }
+        f.write("1-1/descriptors", config(1, &body(0, 1, 0x81, 0x0246, 1)));
+        assert_eq!(f.scanned_device().endpoints[0].bytes, Some(582));
+    }
+
+    #[test]
+    fn raw_high_speed_sysfs_does_not_require_a_descriptor() {
+        let f = Fixture::new();
+        f.device("480");
+        f.write("1-1:1.0/ep_81/wMaxPacketSize", "1400");
+        let d = f.scanned_device();
+        assert!(d.complete);
         assert_eq!(d.endpoints[0].bytes, Some(3072));
-        assert_eq!(d.endpoints[0].interval_us, Some(1000));
+        assert_eq!(d.endpoints[0].transactions, 3);
+        f.write("1-1:1.0/ep_81/wMaxPacketSize", "1c00");
+        assert_eq!(f.scanned_device().endpoints[0].bytes, None);
+    }
+
+    #[test]
+    fn active_hub_tt() {
+        let f = Fixture::new();
+        f.device("480");
+        f.write("1-1/bDeviceProtocol", "01");
+        f.write("1-1:1.0/bInterfaceClass", "09");
+        f.write("1-1:1.0/bAlternateSetting", "0");
+        for protocol in ["00", "01"] {
+            f.write("1-1:1.0/bInterfaceProtocol", protocol);
+            assert_eq!(f.scanned_device().tt, Some(TtMode::Single));
+        }
+        f.write("1-1/bDeviceProtocol", "02");
+        assert_eq!(f.scanned_device().tt, Some(TtMode::Single));
+        f.write("1-1:1.0/bInterfaceProtocol", "02");
+        assert_eq!(f.scanned_device().tt, Some(TtMode::Single));
+        f.write("1-1:1.0/bAlternateSetting", "1");
+        assert_eq!(f.scanned_device().tt, Some(TtMode::Multi));
+        fs::remove_file(f.0.join("1-1/bDeviceProtocol")).unwrap();
+        assert_eq!(f.scanned_device().tt, None);
     }
     #[test]
-    fn superspeed_companion_and_missing_companion() {
+    fn superspeed_companion_must_belong_to_the_selected_endpoint() {
         let f = Fixture::new();
         f.device("5000");
-        let mut bytes = vec![
-            9, 2, 0, 0, 1, 1, 0, 0, 0, 9, 4, 0, 1, 1, 0, 0, 0, 0, 7, 5, 0x81, 1, 0x46, 2, 1, 6, 0x30, 1, 0, 0x34, 0x12,
-        ];
-        f.write("1-1/descriptors", &bytes);
-        let s = scan(&f.0).unwrap();
-        assert_eq!(s.devices["1-1"].endpoints[0].bytes, Some(0x1234));
-        bytes.truncate(bytes.len() - 6);
-        f.write("1-1/descriptors", bytes);
-        let s = scan(&f.0).unwrap();
-        assert_eq!(s.devices["1-1"].endpoints[0].bytes, None);
-        assert!(!s.devices["1-1"].complete);
+        let companion = [6, 0x30, 1, 0, 0x34, 0x04];
+        let mut active = body(0, 1, 0x81, 0x0246, 1);
+        active.extend(companion);
+        f.write("1-1/descriptors", config(1, &active));
+        assert_eq!(f.scanned_device().endpoints[0].bytes, Some(0x0434));
+
+        active.truncate(active.len() - companion.len());
+        active.extend(endpoint(0x82, 1, 0x0246, 1));
+        active.extend(companion);
+        f.write("1-1/descriptors", config(1, &active));
+        let d = f.scanned_device();
+        assert_eq!(d.endpoints[0].bytes, None);
+        assert!(!d.complete);
+    }
+
+    #[test]
+    fn superspeedplus_extended_companion() {
+        let f = Fixture::new();
+        f.device("10000");
+        let mut data = body(0, 1, 0x81, 0x0246, 1);
+        data.extend([6, 0x30, 15, 0x80, 0x34, 0x04]);
+        data.extend([8, 0x31, 0, 0, 0x78, 0x56, 0x01, 0]);
+        f.write("1-1/descriptors", config(1, &data));
+        assert_eq!(f.scanned_device().endpoints[0].bytes, Some(0x15678));
+        data.pop();
+        f.write("1-1/descriptors", config(1, &data));
+        assert_eq!(f.scanned_device().endpoints[0].bytes, None);
+    }
+
+    #[test]
+    fn malformed_descriptors_do_not_leak_selection() {
+        let f = Fixture::new();
+        f.device("480");
+        let mut malformed = interface(0, 1).to_vec();
+        malformed.extend([3, 4, 1]); // short interface, not part of (0, 1)
+        malformed.extend(endpoint(0x81, 1, 0x1246, 1));
+        f.write("1-1/descriptors", config(1, &malformed));
+        assert_eq!(f.scanned_device().endpoints[0].bytes, None);
+
+        let mut raw = config(1, &interface(0, 1));
+        raw[2] = 250; // the kernel may export less than the raw total
+        raw.extend(config(2, &body(0, 1, 0x81, 0x1246, 1)));
+        f.write("1-1/descriptors", raw);
+        assert_eq!(f.scanned_device().endpoints[0].bytes, None);
+
+        let mut advertised = config(2, &[3, 0x24, 0]);
+        advertised[2] = 250;
+        advertised.extend(config(1, &body(0, 1, 0x81, 0x0a46, 1)));
+        f.write("1-1/descriptors", advertised);
+        assert_eq!(f.scanned_device().endpoints[0].bytes, Some(1164));
+    }
+
+    #[test]
+    fn controllers_require_a_target_outside_the_flat_bus_view() {
+        let f = Fixture::new();
+        f.device("12");
+        fs::create_dir(f.0.join("usb1")).unwrap();
+        assert_eq!(f.scanned_device().controller, None);
+        fs::remove_dir(f.0.join("usb1")).unwrap();
+        fs::create_dir_all(f.0.join("tree/0000:02:00.0/usb1")).unwrap();
+        std::os::unix::fs::symlink("tree/0000:02:00.0/usb1", f.0.join("usb1")).unwrap();
+        assert_eq!(f.scanned_device().controller.as_deref(), Some("0000:02:00.0"));
+    }
+
+    #[test]
+    fn observed_interface_and_device_races_discard_demand() {
+        let f = Fixture::new();
+        f.device("12");
+        let iface = f.0.join("1-1:1.0");
+        let state = interface_state(&iface).unwrap();
+        let mut d = f.scanned_device();
+        assert!(d.complete);
+        f.write("1-1:1.0/bAlternateSetting", "0");
+        let mut warnings = Vec::new();
+        assert!(!finish_interface(&mut d, &mut warnings, &iface, state, 0));
+        assert!(!d.complete);
+        assert_eq!((d.endpoints[0].bytes, d.endpoints[0].interval_us), (None, None));
+
+        let mut d = f.scanned_device();
+        d.tt = Some(TtMode::Multi);
+        let path = f.0.join("1-1");
+        let state = device_state(&path);
+        f.write("1-1/bConfigurationValue", "2");
+        finish_device(&mut d, &mut warnings, &path, state);
+        assert!(!d.complete);
+        assert_eq!(d.endpoints[0].bytes, None);
+        assert_eq!(d.tt, None);
+        assert_eq!(warnings.len(), 2);
     }
     #[test]
     fn interval_encodings() {
