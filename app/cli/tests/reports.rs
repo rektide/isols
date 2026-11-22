@@ -166,6 +166,6 @@ fn invocation_name_selects_the_same_report_as_an_explicit_subcommand() {
         let explicit = bus.invoke(&[&["--format", "jsonl", view][..], args].concat());
         assert!(explicit.status.success());
         assert!(alias.status.success(), "{name}: {}", String::from_utf8_lossy(&alias.stderr));
-        assert_eq!(alias.stdout, explicit.stdout, "{name}");
+        assert_eq!(String::from_utf8(alias.stdout).unwrap(), String::from_utf8(explicit.stdout).unwrap(), "{name}");
     }
 }
