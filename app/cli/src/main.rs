@@ -44,7 +44,7 @@ enum Format {
 enum View {
     /// Rank physical links by estimated periodic time.
     Links,
-    /// Show USB port chains, negotiated speeds, and active hub translator modes.
+    /// Show per-link demand on the USB topology (default human view).
     Tree,
     /// List selected periodic endpoints and active USB PCM formats.
     Endpoints,
@@ -91,7 +91,10 @@ impl Cli {
 
     fn run(&self) -> io::Result<()> {
         let mut stdout = io::BufWriter::new(io::stdout().lock());
-        let view = self.command.as_ref().unwrap_or(&View::Links);
+        let view = self.command.as_ref().unwrap_or(match self.format {
+            Format::Human => &View::Tree,
+            Format::Jsonl => &View::Links,
+        });
         if let View::Completions { shell } = view {
             clap_complete::generate(*shell, &mut Cli::command(), "isols", &mut stdout);
             return stdout.flush();
@@ -117,7 +120,7 @@ impl Cli {
         }
         match view {
             View::Links => report::links(&mut out, &sample.usb)?,
-            View::Tree => tree::show(&mut out, &sample.usb)?,
+            View::Tree => tree::show(&mut out, &sample.usb, &self.sysfs)?,
             View::Endpoints => report::endpoints(&mut out, &sample, None)?,
             View::Explain { path, if_moved_to } => report::explain(&mut out, &sample, path, if_moved_to.as_deref())?,
             _ => unreachable!(),
