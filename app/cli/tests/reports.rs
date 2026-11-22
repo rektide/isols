@@ -1,0 +1,133 @@
+//! Exercise the public binary against a quiet bus with one selected audio setting.
+use serde_json::Value;
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicU32, Ordering},
+};
+
+struct Bus(PathBuf);
+impl Drop for Bus {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+impl Bus {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/test-bus").join(format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let bus = Self(root);
+        for (path, speed, maxchild, interfaces) in [("usb1", "480", "4", "0"), ("1-1", "480", "4", "1"), ("1-3", "12", "0", "1")] {
+            bus.attrs(
+                path,
+                &[
+                    ("speed", speed),
+                    ("maxchild", maxchild),
+                    ("bConfigurationValue", "1"),
+                    ("bNumInterfaces", interfaces),
+                ],
+            );
+        }
+        bus.attrs("1-1", &[("bDeviceProtocol", "02")]);
+        bus.attrs("1-3", &[("product", "Example DAC")]);
+        bus.attrs(
+            "1-1:1.0",
+            &[
+                ("bInterfaceNumber", "00"),
+                ("bAlternateSetting", "1"),
+                ("bInterfaceClass", "09"),
+                ("bInterfaceProtocol", "02"),
+                ("bNumEndpoints", "00"),
+            ],
+        );
+        bus.attrs(
+            "1-3:1.0",
+            &[
+                ("bInterfaceNumber", "00"),
+                ("bAlternateSetting", "2"),
+                ("bInterfaceClass", "01"),
+                ("bNumEndpoints", "01"),
+            ],
+        );
+        bus.attrs(
+            "1-3:1.0/ep_01",
+            &[
+                ("bEndpointAddress", "01"),
+                ("bmAttributes", "09"),
+                ("wMaxPacketSize", "0246"),
+                ("bInterval", "01"),
+            ],
+        );
+        bus
+    }
+    fn attrs(&self, dir: &str, attrs: &[(&str, &str)]) {
+        let dir = self.0.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        for (k, v) in attrs {
+            fs::write(dir.join(k), v).unwrap();
+        }
+    }
+    fn invoke(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_isols"))
+            .arg("--sysfs")
+            .arg(&self.0)
+            .arg("--no-audio")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+    fn rows(&self, args: &[&str]) -> Vec<Value> {
+        let mut flags = vec!["--format", "jsonl"];
+        flags.extend(args);
+        let out = self.invoke(&flags);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        std::str::from_utf8(&out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let row: Value = serde_json::from_str(l).unwrap();
+                assert_eq!(row["schema"], 1);
+                row
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn endpoint_jsonl_is_active_demand() {
+    let rows = Bus::new().rows(&["endpoints"]);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let ep = &rows[0]["data"];
+    assert_eq!(ep["alternate"], 2);
+    assert_eq!(ep["bytes"], 582);
+    assert_eq!(ep["interval_us"], 1000);
+    assert_eq!(ep["direction"], "OUT");
+}
+
+#[test]
+fn move_is_hypothetical_and_requires_a_vacant_port() {
+    let bus = Bus::new();
+    let before = bus.rows(&["links"]);
+    let compare = bus.rows(&["explain", "1-3", "--if-moved-to", "1-1.2"]);
+    assert!(
+        compare
+            .iter()
+            .any(|r| r["type"] == "link" && r["scenario"] == "hypothetical" && r["data"]["path"] == "1-1")
+    );
+    assert_eq!(before, bus.rows(&["links"]));
+    let invalid = bus.invoke(&["explain", "1-3", "--if-moved-to", "1-1"]);
+    assert!(!invalid.status.success());
+}
+
+#[test]
+fn unchanged_poll_emits_no_changes() {
+    let rows = Bus::new().rows(&["watch", "--count", "2", "--interval-ms", "1"]);
+    assert!(rows.iter().any(|r| r["type"] == "device_change" && r["data"]["after"]["path"] == "1-3"));
+    assert!(rows.iter().all(|r| r["sample"] == 1));
+}

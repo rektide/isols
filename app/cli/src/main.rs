@@ -1,0 +1,138 @@
+mod output;
+mod report;
+mod tree;
+mod watch;
+
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use isols_alsa::Stream;
+use isols_usb::Snapshot;
+use output::Output;
+use std::{
+    io::{self, Write},
+    num::NonZeroU64,
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
+};
+
+#[derive(Parser)]
+#[command(version, about = "Trace selected periodic USB endpoints to the links that carry them")]
+struct Cli {
+    /// Presentation for stdout.
+    #[arg(long, global = true, value_enum, default_value = "human")]
+    format: Format,
+    /// Linux USB bus device directory (or a sysfs fixture).
+    #[arg(long, global = true, default_value = "/sys/bus/usb/devices")]
+    sysfs: PathBuf,
+    /// ALSA proc directory for active hardware formats.
+    #[arg(long, global = true, default_value = "/proc/asound")]
+    asound: PathBuf,
+    /// Skip optional ALSA enrichment.
+    #[arg(long, global = true)]
+    no_audio: bool,
+    #[command(subcommand)]
+    command: Option<View>,
+}
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+enum Format {
+    Human,
+    Jsonl,
+}
+
+#[derive(Subcommand)]
+enum View {
+    /// Rank physical links by estimated periodic time.
+    Links,
+    /// Show USB port chains, negotiated speeds, and active hub translator modes.
+    Tree,
+    /// List selected periodic endpoints and active USB PCM formats.
+    Endpoints,
+    /// Trace a device, optionally comparing a vacant port at the same device speed.
+    Explain {
+        path: String,
+        #[arg(long, value_name = "PORT")]
+        if_moved_to: Option<String>,
+    },
+    /// Print an initial snapshot, then only device, stream, and diagnostic changes.
+    Watch {
+        /// Delay after each scan.
+        #[arg(long, default_value = "1000")]
+        interval_ms: NonZeroU64,
+        /// Stop after this many snapshots (including the initial one).
+        #[arg(long)]
+        count: Option<NonZeroU64>,
+    },
+    /// Write shell completions.
+    Completions { shell: clap_complete::Shell },
+}
+
+#[derive(Default)]
+struct Sample {
+    usb: Snapshot,
+    streams: Vec<Stream>,
+}
+
+impl Cli {
+    fn sample(&self, audio: bool) -> io::Result<Sample> {
+        let mut usb = isols_linux::scan(&self.sysfs).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", self.sysfs.display())))?;
+        let streams = if audio && !self.no_audio {
+            isols_alsa::streams(&self.asound, &self.sysfs).unwrap_or_else(|err| {
+                usb.warnings.push(format!("PCM data unavailable ({}): {err}", self.asound.display()));
+                Vec::new()
+            })
+        } else {
+            Vec::new()
+        };
+        usb.warnings.sort();
+        usb.warnings.dedup();
+        Ok(Sample { usb, streams })
+    }
+
+    fn run(&self) -> io::Result<()> {
+        let mut stdout = io::BufWriter::new(io::stdout().lock());
+        let view = self.command.as_ref().unwrap_or(&View::Links);
+        if let View::Completions { shell } = view {
+            clap_complete::generate(*shell, &mut Cli::command(), "isols", &mut stdout);
+            return stdout.flush();
+        }
+        let mut out = Output::new(self.format, &mut stdout);
+        if let View::Watch { interval_ms, count } = view {
+            let mut previous = Sample::default();
+            for i in 1..=count.map_or(u64::MAX, NonZeroU64::get) {
+                let current = self.sample(true)?;
+                watch::changes(&mut out, i, &previous, &current)?;
+                out.flush()?;
+                previous = current;
+                if count.is_some_and(|n| n.get() == i) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(interval_ms.get()));
+            }
+            return Ok(());
+        }
+        let sample = self.sample(matches!(view, View::Endpoints | View::Explain { .. }))?;
+        for msg in &sample.usb.warnings {
+            out.warning(msg)?;
+        }
+        match view {
+            View::Links => report::links(&mut out, &sample.usb)?,
+            View::Tree => tree::show(&mut out, &sample.usb)?,
+            View::Endpoints => report::endpoints(&mut out, &sample, None)?,
+            View::Explain { path, if_moved_to } => report::explain(&mut out, &sample, path, if_moved_to.as_deref())?,
+            _ => unreachable!(),
+        }
+        out.flush()
+    }
+}
+
+fn main() -> ExitCode {
+    match Cli::parse().run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("isols: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
