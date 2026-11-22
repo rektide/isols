@@ -62,7 +62,13 @@ impl<'a> Output<'a> {
 
 /// Keep USB string descriptors and diagnostics from injecting terminal controls.
 pub fn literal(s: &str) -> String {
-    s.chars()
-        .flat_map(|c| if c.is_control() { c.escape_default().collect() } else { vec![c] })
-        .collect()
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }

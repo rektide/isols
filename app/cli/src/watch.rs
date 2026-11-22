@@ -78,3 +78,45 @@ pub fn changes(out: &mut Output<'_>, index: u64, old: &Sample, new: &Sample) -> 
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Format;
+    use isols_usb::Snapshot;
+    use serde_json::{Value, json};
+
+    fn selected(packet: u16) -> Snapshot {
+        serde_json::from_value(json!({"warnings":[],"devices":{"1-3":{
+            "path":"1-3","product":"DAC","speed_mbps":12.0,"complete":true,
+            "endpoints":[{"configuration":1,"interface":1,"alternate":if packet == 582 {2} else {1},
+                "address":1,"kind":"isochronous","bytes":packet,"interval_us":1000,
+                "packet_bytes":packet,"transactions":1}]
+        }}}))
+        .unwrap()
+    }
+
+    #[test]
+    fn alternate_switch_preserves_both_settings_and_detach_preserves_last_seen() {
+        let old = Sample {
+            usb: selected(294),
+            ..Sample::default()
+        };
+        let new = Sample {
+            usb: selected(582),
+            ..Sample::default()
+        };
+        let mut bytes = Vec::new();
+        let mut out = Output::new(Format::Jsonl, &mut bytes);
+        changes(&mut out, 2, &old, &new).unwrap();
+        changes(&mut out, 3, &new, &Sample::default()).unwrap();
+        let rows: Vec<Value> = std::str::from_utf8(&bytes).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["data"]["event"], "changed");
+        assert_eq!(rows[0]["data"]["before"]["endpoints"][0]["bytes"], 294);
+        assert_eq!(rows[0]["data"]["after"]["endpoints"][0]["bytes"], 582);
+        assert_eq!(rows[1]["data"]["event"], "removed");
+        assert_eq!(rows[1]["data"]["before"], rows[0]["data"]["after"]);
+        assert!(rows[1]["data"]["after"].is_null());
+    }
+}
