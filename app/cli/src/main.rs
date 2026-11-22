@@ -8,9 +8,10 @@ use isols_alsa::Stream;
 use isols_usb::Snapshot;
 use output::Output;
 use std::{
+    env,
     io::{self, Write},
     num::NonZeroU64,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
 };
@@ -130,7 +131,17 @@ impl Cli {
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().run() {
+    let mut args: Vec<_> = env::args_os().collect();
+    if let Some(name) = args.first().and_then(|arg| Path::new(arg).file_name()) {
+        let name = name.to_string_lossy();
+        // If multiple names match, prefer tree, then explain, then watch.
+        if let Some(view) = ["tree", "explain", "watch"].into_iter().find(|&view| name.contains(view)) {
+            // Show the equivalent `isols <view>` usage, not `<alias> <view>`.
+            args[0] = "isols".into();
+            args.insert(1, view.into());
+        }
+    }
+    match Cli::parse_from(args).run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
