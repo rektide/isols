@@ -44,7 +44,7 @@ struct Port<'a> {
     parent: &'a str,
     number: Option<u32>,
     device: Option<&'a Device>,
-    link: Option<&'a Link>,
+    link: Option<crate::report::LinkRow<'a>>,
 }
 
 fn path_order(path: &str) -> Vec<(Option<u32>, &str)> {
@@ -155,10 +155,7 @@ fn translator_demand(tt: &TtReport) -> Option<String> {
         };
         format!("{label} {demand}")
     });
-    Some(format!(
-        "TT slow-side avg: {} of each translator's frame",
-        loads.collect::<Vec<_>>().join(", ")
-    ))
+    Some(format!("TT slow-side avg: {} of each translator's frame", loads.collect::<Vec<_>>().join(", ")))
 }
 
 pub fn show(out: &mut Output<'_>, usb: &Snapshot, sysfs: &Path) -> io::Result<()> {
@@ -207,22 +204,21 @@ pub fn show(out: &mut Output<'_>, usb: &Snapshot, sysfs: &Path) -> io::Result<()
                     Some((parent, number)) => (parent, number, "Hub port"),
                     None => (root.as_str(), chain, "Root port"),
                 };
+                let link = links.get(path).copied();
                 let row = Port {
                     path,
                     root_hub: &root,
                     parent,
                     number: number.parse().ok(),
                     device: usb.devices.get(path),
-                    link: links.get(path).copied(),
+                    link: link.map(crate::report::link_row),
                 };
                 out.row("port", &row, || {
                     let indent = "  ".repeat(2 + chain.matches('.').count());
                     let label = row.device.map_or_else(|| format!("{path} [not observed]"), device);
-                    let demand = row
-                        .link
-                        .map_or_else(|| "average unknown".to_owned(), |link| link_demand(link, &links));
+                    let demand = link.map_or_else(|| "average unknown".to_owned(), |link| link_demand(link, &links));
                     let mut line = format!("{indent}{role} {number} → {label} · {demand}");
-                    if let Some(tt) = row.link.and_then(|link| link.tt.as_ref()).and_then(translator_demand) {
+                    if let Some(tt) = link.and_then(|link| link.tt.as_ref()).and_then(translator_demand) {
                         line.push_str(&format!("\n{indent}  {tt}"));
                     }
                     line

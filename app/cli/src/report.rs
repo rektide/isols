@@ -3,6 +3,7 @@ use crate::{
     output::{Output, literal},
 };
 use isols_alsa::Stream;
+use isols_budget::{Basis, HubTt, Link};
 use isols_usb::{Device, Endpoint, Kind, Snapshot, TtMode};
 use serde::Serialize;
 use std::io;
@@ -13,6 +14,7 @@ pub fn opt<T: std::fmt::Display>(n: Option<T>) -> String {
 
 pub fn device(d: &Device) -> String {
     let hub = match (d.tt, d.max_ports, d.speed_mbps) {
+        _ if d.path.starts_with("usb") => "",
         (Some(TtMode::Multi), ..) => "  TT per port",
         (Some(TtMode::Single), ..) => "  shared TT",
         (None, Some(1..), Some(480.0)) if !d.path.starts_with("usb") => "  TT mode unknown",
@@ -101,6 +103,99 @@ pub fn endpoints(out: &mut Output<'_>, s: &Sample, only: Option<&str>) -> io::Re
 
 fn on_route(link: &str, port: &str) -> bool {
     port == link || port.strip_prefix(link).is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// A total only when all traversing demand has a model. Keep the typed
+/// subtotals and contributions even when no defensible total exists.
+#[derive(Serialize)]
+pub struct LinkRow<'a> {
+    #[serde(flatten)]
+    link: &'a Link,
+    estimated_us_per_ms: Option<f64>,
+    estimated_pct_of_link: Option<f64>,
+    estimated_pct_of_periodic_allowance: Option<f64>,
+}
+
+pub fn link_row(l: &Link) -> LinkRow<'_> {
+    let complete_model = l.complete && !l.includes_incomplete && l.unknown_total() == 0 && l.contributors.iter().all(|c| c.basis == Basis::Modeled);
+    let total = complete_model.then_some(l.iso_modeled_us + l.int_modeled_us);
+    LinkRow {
+        link: l,
+        estimated_us_per_ms: total,
+        estimated_pct_of_link: total.map(|us| us / 10.),
+        estimated_pct_of_periodic_allowance: total.zip(l.periodic_budget_us_per_frame).map(|(us, budget)| us / budget * 100.),
+    }
+}
+
+fn link(out: &mut Output<'_>, l: &Link) -> io::Result<()> {
+    let row = link_row(l);
+    out.row("link", &row, || {
+        use std::fmt::Write as _;
+        let mut text = format!(
+            "{}  {} Mb/s  {}\n  ",
+            l.path,
+            opt(l.speed_mbps),
+            literal(l.product.as_deref().unwrap_or("(unnamed)"))
+        );
+        if let Some(us) = row.estimated_us_per_ms {
+            write!(&mut text, "{us:.2} µs/ms ({:.2}% of link time", us / 10.).unwrap();
+            if let Some(percent) = row.estimated_pct_of_periodic_allowance {
+                write!(&mut text, ", {percent:.2}% of periodic allowance").unwrap();
+            }
+            text.push(')');
+        } else {
+            text.push_str("total reservation unknown");
+        }
+        write!(&mut text, " · modeled ISO {:.2}, INT {:.2} µs/ms", l.iso_modeled_us, l.int_modeled_us).unwrap();
+        if l.contributors.iter().any(|c| c.basis == Basis::PayloadOnly) {
+            write!(&mut text, " · payload alone ISO {:.2}, INT {:.2} µs/ms", l.iso_payload_us, l.int_payload_us).unwrap();
+        }
+        if !l.complete || l.includes_incomplete {
+            text.push_str(" · incomplete snapshot");
+        }
+        if let Some(tt) = &l.tt {
+            for group in &tt.translators {
+                let name = match tt.mode {
+                    HubTt::Single => "shared TT".to_owned(),
+                    HubTt::Multi => format!("TT for port {}", opt(group.port)),
+                    HubTt::Unknown => "TT sharing unknown".to_owned(),
+                };
+                write!(&mut text, "\n  {name}: {}", group.devices.join(", ")).unwrap();
+            }
+        }
+        for c in &l.contributors {
+            let time = match c.basis {
+                Basis::Modeled => format!("{:.2} µs/ms modeled", c.us),
+                Basis::PayloadOnly => format!("{:.2} µs/ms payload alone; reservation unknown", c.us),
+                Basis::Unknown => "unknown".to_owned(),
+            };
+            write!(
+                &mut text,
+                "\n    {} if {} alt {} ep {:02x} {}: {} B / {} µs → {time}",
+                c.device,
+                c.interface,
+                c.alternate,
+                c.address,
+                c.direction,
+                opt(c.bytes),
+                opt(c.interval_us)
+            )
+            .unwrap();
+        }
+        text
+    })
+}
+
+pub fn links(out: &mut Output<'_>, s: &Snapshot) -> io::Result<()> {
+    out.heading("Periodic demand by link · Linux USB 2 bus-time model · averages per 1 ms; peak/headroom unknown")?;
+    let links = isols_budget::links(s);
+    if links.is_empty() {
+        out.heading("No physical USB links found.")?;
+    }
+    for l in links {
+        link(out, &l)?;
+    }
+    Ok(())
 }
 
 pub fn explain(out: &mut Output<'_>, s: &Sample, path: &str, to: Option<&str>) -> io::Result<()> {
