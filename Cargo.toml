@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["usb/model", "usb/linux", "usb/budget", "audio/linux", "app/cli"]
+default-members = ["app/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+isols-usb = { path = "usb/model" }
+isols-linux = { path = "usb/linux" }
+isols-budget = { path = "usb/budget" }
+isols-alsa = { path = "audio/linux" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"

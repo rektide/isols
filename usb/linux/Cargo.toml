@@ -1,0 +1,9 @@
+[package]
+name = "isols-linux"
+description = "Read selected USB state from Linux sysfs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+isols-usb.workspace = true

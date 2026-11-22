@@ -1,0 +1,10 @@
+[package]
+name = "isols-budget"
+description = "Attribute periodic USB demand to links and transaction translators"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+isols-usb.workspace = true
+serde.workspace = true

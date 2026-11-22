@@ -1,0 +1,9 @@
+[package]
+name = "isols-alsa"
+description = "Read active USB PCM formats from ALSA procfs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true

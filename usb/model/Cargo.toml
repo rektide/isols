@@ -1,0 +1,9 @@
+[package]
+name = "isols-usb"
+description = "Selected USB devices and periodic endpoints"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
