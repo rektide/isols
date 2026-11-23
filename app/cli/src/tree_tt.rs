@@ -128,7 +128,10 @@ impl Hub {
         };
         let total = match mode {
             TtMode::Single => "1".to_owned(),
-            TtMode::Multi => dev.max_ports.filter(|&ports| ports > 0).map_or_else(|| "?".to_owned(), |ports| ports.to_string()),
+            TtMode::Multi => dev
+                .max_ports
+                .filter(|&ports| ports > 0)
+                .map_or_else(|| "?".to_owned(), |ports| ports.to_string()),
         };
         let mut badge = format!("[TT {used} used / {total} total");
         if self.unknown_demand {
@@ -165,7 +168,16 @@ mod tests {
     fn add(usb: &mut Snapshot, path: &str, speed: f64, ports: u8, tt: Option<TtMode>, endpoints: Vec<Endpoint>) {
         usb.devices.insert(
             path.to_owned(),
-            Device { path: path.to_owned(), product: None, controller: None, speed_mbps: Some(speed), max_ports: Some(ports), tt, endpoints, complete: true },
+            Device {
+                path: path.to_owned(),
+                product: None,
+                controller: None,
+                speed_mbps: Some(speed),
+                max_ports: Some(ports),
+                tt,
+                endpoints,
+                complete: true,
+            },
         );
     }
 
