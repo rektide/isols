@@ -184,6 +184,7 @@ impl Cli {
                         count: *count,
                         breakdown: *breakdown,
                     },
+                    &isols_linux::pci::controllers(&sample.usb),
                 )?;
             }
             View::Endpoints { only } => report::endpoints(&mut out, &sample, None, only.map(Kind::from))?,

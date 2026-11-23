@@ -1,5 +1,7 @@
 //! Read-only snapshots of the active Linux USB sysfs topology.
 
+pub mod pci;
+
 use isols_usb::{Device, Endpoint, Kind, Snapshot, TtMode};
 use std::{cell::LazyCell, collections::BTreeMap, fs, io, path::Path};
 

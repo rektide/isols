@@ -33,6 +33,9 @@ struct Group<'a> {
 struct Controller<'a> {
     id: Option<&'a str>,
     name: Option<&'a str>,
+    pci_id: Option<&'a str>,
+    vendor: Option<&'a str>,
+    product: Option<&'a str>,
     root_hubs: Vec<String>,
 }
 
@@ -188,7 +191,14 @@ fn parent_port(path: &str) -> Option<&str> {
     path.rsplit_once('.').map(|(parent, _)| parent)
 }
 
-pub fn show(out: &mut Output<'_>, usb: &Snapshot, links: &[Link], badges: Option<&Badges>, opt: Options) -> io::Result<()> {
+pub fn show(
+    out: &mut Output<'_>,
+    usb: &Snapshot,
+    links: &[Link],
+    badges: Option<&Badges>,
+    opt: Options,
+    pci: &BTreeMap<String, isols_linux::pci::PciController>,
+) -> io::Result<()> {
     let groups = controllers(usb);
     if groups.is_empty() {
         return out.heading(if opt.only.is_some() {
@@ -201,9 +211,39 @@ pub fn show(out: &mut Output<'_>, usb: &Snapshot, links: &[Link], badges: Option
     for group in groups {
         let name = group.id.and_then(|id| Path::new(id).file_name()?.to_str());
         let root_hubs = group.buses.iter().map(|(bus, _)| format!("usb{bus}")).collect();
-        out.row("controller", Controller { id: group.id, name, root_hubs }, || {
-            format!("Controller {}", literal(name.unwrap_or("unknown")))
-        })?;
+        let info = group.id.and_then(|id| pci.get(id));
+        let vendor = info.and_then(|i| i.vendor.as_deref());
+        let product = info.and_then(|i| i.product.as_deref());
+        let pci_id = info.map(|i| i.pci_id.as_str());
+        out.row(
+            "controller",
+            Controller {
+                id: group.id,
+                name,
+                pci_id,
+                vendor,
+                product,
+                root_hubs,
+            },
+            || {
+                let mut line = format!("Controller {}", literal(name.unwrap_or("unknown")));
+                if let Some(label) = product.or(pci_id) {
+                    line.push_str("  ");
+                    if let Some(vendor) = vendor {
+                        // pci.ids often gives a recognizable trade name in brackets.
+                        let short = vendor
+                            .strip_suffix(']')
+                            .and_then(|s| s.rsplit_once(" ["))
+                            .map(|(_, alias)| alias)
+                            .unwrap_or(vendor);
+                        line.push_str(&literal(short));
+                        line.push(' ');
+                    }
+                    line.push_str(&literal(label));
+                }
+                line
+            },
+        )?;
         let nbus = group.buses.len();
         for (i, (bus, nodes)) in group.buses.into_iter().enumerate() {
             let last_bus = i + 1 == nbus;
