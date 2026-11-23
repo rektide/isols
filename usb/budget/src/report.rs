@@ -1,6 +1,6 @@
-//! Attribution of periodic endpoint demand onto traversed physical links.
+//! Attribution of periodic demand and bulk inventory onto physical links.
 //!
-//! For each device endpoint, walk the links from the device's own segment up
+//! For each periodic endpoint, walk the links from the device's own segment up
 //! through each ancestor hub's uplink and charge each one according to what
 //! the traffic looks like on *that* segment:
 //!
@@ -16,6 +16,9 @@
 //!   selected commitment is unknown;
 //! * known zero payload (an active zero-bandwidth alternate) — exactly zero
 //!   everywhere: no overhead, no unknown.
+//!
+//! Bulk endpoints follow the same route but only appear in link inventory:
+//! their per-packet payload bound is not part of link or TT demand.
 //!
 //! Root hubs (`usbN`) are logical topology nodes, not physical links: they
 //! get no [`crate::types::Link`], traffic on independent root ports is
@@ -34,7 +37,7 @@ use isols_usb::{Device, Endpoint, Kind, Snapshot, TtMode};
 
 use crate::model::{self, ModeledSpeed, SPEED_EPS};
 use crate::topology;
-use crate::types::{Basis, Contributor, HubTt, Link, Translator, TtKey, TtReport};
+use crate::types::{Basis, BulkEndpointOnLink, Contributor, HubTt, Link, Translator, TtKey, TtReport};
 
 /// Build the ranked link list for a snapshot.
 ///
@@ -62,7 +65,10 @@ pub fn build(s: &Snapshot) -> Vec<Link> {
             accs.get_mut(path).expect("accumulator exists").translator = Some(key.clone());
         }
         for ep in &dev.endpoints {
-            attribute(s, &mut accs, &mut translators, path, dev, ep, translator.as_ref());
+            match ep.kind {
+                Kind::Bulk => route_bulk(&mut accs, path, ep),
+                Kind::Isochronous | Kind::Interrupt => attribute(s, &mut accs, &mut translators, path, dev, ep, translator.as_ref()),
+            }
         }
     }
     // An incomplete descriptor account taints every physical ancestor even
@@ -113,6 +119,7 @@ struct Acc {
     translator: Option<TtKey>,
     tt: Option<TtReport>,
     contributors: Vec<Contributor>,
+    bulk_endpoints: Vec<BulkEndpointOnLink>,
 }
 
 impl Acc {
@@ -142,6 +149,7 @@ impl Acc {
             translator: None,
             tt: None,
             contributors: Vec::new(),
+            bulk_endpoints: Vec::new(),
         }
     }
 
@@ -152,6 +160,8 @@ impl Acc {
                 .then_with(|| a.device.cmp(&b.device))
                 .then_with(|| a.address.cmp(&b.address))
         });
+        self.bulk_endpoints
+            .sort_by(|a, b| (a.device.as_str(), a.interface, a.alternate, a.address).cmp(&(b.device.as_str(), b.interface, b.alternate, b.address)));
         let budget = model::periodic_budget_us_per_frame(self.speed_mbps);
         let iso_lower_bound = self.iso_modeled_us + self.iso_payload_us;
         let int_lower_bound = self.int_modeled_us + self.int_payload_us;
@@ -181,7 +191,33 @@ impl Acc {
             translator: self.translator,
             tt: self.tt,
             contributors: self.contributors,
+            bulk_endpoints: self.bulk_endpoints,
         }
+    }
+}
+
+/// Record one bulk endpoint at each traversed link without charging demand.
+fn route_bulk(accs: &mut BTreeMap<String, Acc>, path: &str, ep: &Endpoint) {
+    let packet_bytes = ep.max_packet_bytes();
+    let mut cur = path.to_string();
+    while let Some(ac) = accs.get_mut(&cur) {
+        let speed = ac.speed_mbps.filter(|&speed| speed.is_finite() && speed > 0.0);
+        let payload_us_per_max_packet = packet_bytes
+            .zip(speed)
+            .map(|(bytes, speed)| model::payload_us(u32::from(bytes), speed))
+            .filter(|us| us.is_finite());
+        ac.bulk_endpoints.push(BulkEndpointOnLink {
+            device: path.to_string(),
+            interface: ep.interface,
+            alternate: ep.alternate,
+            address: ep.address,
+            direction: ep.direction().to_string(),
+            packet_bytes,
+            payload_us_per_max_packet,
+        });
+
+        let Some(parent) = ac.parent.clone() else { break };
+        cur = parent;
     }
 }
 

@@ -183,6 +183,72 @@ fn busiest_link_ranks_first() {
 }
 
 #[test]
+fn bulk_inventory_does_not_change_periodic_ranking_or_tt_load() {
+    let mut s = host();
+    for (path, speed) in [("1-1.2", Some(12.0)), ("1-4", Some(480.0)), ("1-5", None)] {
+        s.devices.insert(path.into(), device(path, None, speed, None, None, Vec::new()));
+    }
+    let without_bulk = links(&s);
+
+    for (path, address, packet_size) in [
+        ("1-1.4", 0x02, 64), // mixed periodic and bulk device
+        ("1-1.2", 0x81, 64), // bulk only, behind a TT
+        ("1-4", 0x81, 512),  // high-speed bulk-only direct root port
+        ("1-4", 0x02, 0),    // unknown packet size
+        ("1-5", 0x02, 64),   // unknown speed
+        ("usb1", 0x81, 512), // logical hub, never a link
+    ] {
+        s.devices
+            .get_mut(path)
+            .unwrap()
+            .endpoints
+            .push(endpoint(address, Kind::Bulk, None, None, packet_size, 0));
+    }
+    let mut ls = links(&s);
+
+    let hub = find(&ls, "1-1");
+    let mixed = find(&ls, "1-1.4");
+    let full_speed_bulk = find(&ls, "1-1.2");
+    assert_eq!(mixed.contributors.len(), 1);
+    assert_eq!(mixed.contributors[0].kind, Kind::Interrupt);
+    assert!(full_speed_bulk.contributors.is_empty());
+    assert_eq!(hub.tt.as_ref().unwrap().translators.len(), 1);
+    assert_eq!(hub.tt.as_ref().unwrap().translators[0].devices, vec!["1-1.4"]);
+    assert_eq!(mixed.bulk_endpoints.len(), 1);
+    assert_eq!(full_speed_bulk.bulk_endpoints.len(), 1);
+    assert_eq!(hub.bulk_endpoints.len(), 2);
+    for (routed, own) in hub.bulk_endpoints.iter().zip([&full_speed_bulk.bulk_endpoints[0], &mixed.bulk_endpoints[0]]) {
+        assert_eq!(
+            (&routed.device, routed.interface, routed.alternate, routed.address),
+            (&own.device, 1, 1, own.address)
+        );
+        assert_eq!(routed.direction, own.direction);
+        assert_eq!(routed.packet_bytes, Some(64));
+        approx(own.payload_us_per_max_packet.unwrap(), 512.0 / 12.0);
+        approx(routed.payload_us_per_max_packet.unwrap(), 512.0 / 480.0);
+    }
+    assert_eq!(full_speed_bulk.bulk_endpoints[0].direction, "IN");
+    assert_eq!(mixed.bulk_endpoints[0].direction, "OUT");
+
+    let hs = find(&ls, "1-4");
+    assert_eq!(hs.bulk_endpoints.len(), 2);
+    assert_eq!(hs.bulk_endpoints[0].address, 0x02);
+    assert_eq!(hs.bulk_endpoints[0].packet_bytes, None);
+    assert_eq!(hs.bulk_endpoints[0].payload_us_per_max_packet, None);
+    assert_eq!(hs.bulk_endpoints[1].packet_bytes, Some(512));
+    approx(hs.bulk_endpoints[1].payload_us_per_max_packet.unwrap(), 8.533_333_333);
+    let unknown_speed = &find(&ls, "1-5").bulk_endpoints[0];
+    assert_eq!(unknown_speed.packet_bytes, Some(64));
+    assert_eq!(unknown_speed.payload_us_per_max_packet, None);
+
+    // In the entire ranked report, only the separate bulk inventory changed.
+    for link in &mut ls {
+        link.bulk_endpoints.clear();
+    }
+    assert_eq!(ls, without_bulk);
+}
+
+#[test]
 fn the_readme_move_shows_translator_and_uplink_split() {
     let s = host();
     let after = moved(&s, "1-3", "1-1.2").expect("move is valid");

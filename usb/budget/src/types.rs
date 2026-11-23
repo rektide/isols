@@ -132,6 +132,28 @@ pub struct Contributor {
     pub note: Option<String>,
 }
 
+/// One selected bulk endpoint routed over a physical link. This is inventory,
+/// not a periodic commitment or a measurement of transfers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BulkEndpointOnLink {
+    /// Sysfs path of the device owning the endpoint.
+    pub device: String,
+    /// Interface number of the selected setting.
+    pub interface: u8,
+    /// Selected alternate setting.
+    pub alternate: u8,
+    /// Endpoint address; bit 7 is the direction bit.
+    pub address: u8,
+    /// `"IN"` or `"OUT"`.
+    pub direction: String,
+    /// Maximum payload bytes per endpoint packet, if known.
+    pub packet_bytes: Option<u16>,
+    /// Payload-only lower bound, in µs for one full endpoint-sized packet at
+    /// this link's negotiated raw speed. Excludes protocol, line coding and
+    /// scheduling costs. Not a per-interval time or throughput estimate.
+    pub payload_us_per_max_packet: Option<f64>,
+}
+
 /// One physical link: the segment between a parent port and the downstream
 /// device at `path`. Root hubs are logical topology nodes kept in the
 /// [`isols_usb::Snapshot`], not links: no `usbN` entry exists here, traffic
@@ -159,7 +181,7 @@ pub struct Link {
     /// a speed-translating hub (root hubs and full/low-speed hubs have no
     /// external TT to report).
     pub hub_tt: Option<HubTt>,
-    /// Whether the downstream device's descriptor account is complete.
+    /// Whether the downstream device's periodic demand account is complete.
     pub complete: bool,
 
     /// Average isochronous time from the Linux wire-time model, µs per 1 ms
@@ -197,8 +219,8 @@ pub struct Link {
     /// busiest frame or microframe and admission headroom are unknown even
     /// when averages are modeled. Averages can hide an unfittable peak.
     pub peak_unknown: bool,
-    /// True when any contributing device reported an incomplete descriptor
-    /// account; totals may understate demand.
+    /// True when any device on this link or downstream has an incomplete
+    /// periodic demand account; totals may understate demand.
     pub includes_incomplete: bool,
 
     /// Translator serving this link's downstream device when it runs at
@@ -212,8 +234,11 @@ pub struct Link {
     /// translators and their loads.
     pub tt: Option<TtReport>,
 
-    /// Endpoint-level contributions to this link, largest first.
+    /// Periodic endpoint contributions to this link, largest first.
     pub contributors: Vec<Contributor>,
+    /// Selected bulk endpoints routed over this link, sorted by device,
+    /// interface, alternate and address. Never included in periodic totals.
+    pub bulk_endpoints: Vec<BulkEndpointOnLink>,
 }
 
 impl Link {
@@ -224,7 +249,7 @@ impl Link {
         self.iso_modeled_us + self.int_modeled_us + self.iso_payload_us + self.int_payload_us
     }
 
-    /// Endpoints traversing this link with no computable estimate.
+    /// Periodic endpoints traversing this link with no computable estimate.
     pub fn unknown_total(&self) -> u32 {
         self.iso_unknown + self.int_unknown
     }

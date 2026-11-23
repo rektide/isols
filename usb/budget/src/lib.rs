@@ -7,7 +7,7 @@
 //!
 //! # What the numbers are
 //!
-//! * Times are **averages in microseconds per 1 ms frame**: each
+//! * Periodic times are **averages in microseconds per 1 ms frame**: each
 //!   transaction's modeled time divided by its own service interval, so
 //!   endpoints with different intervals can be summed honestly.
 //! * Full and low speed use Linux's `usb_calc_bus_time` estimates
@@ -25,6 +25,9 @@
 //! * A known zero payload (an active zero-bandwidth alternate setting)
 //!   contributes exactly zero everywhere: no transaction overhead, no
 //!   unknown entry.
+//! * Bulk endpoints are listed on the links they traverse, with a payload
+//!   time lower bound for one maximum-sized packet where knowable. They make
+//!   no periodic commitment and reveal neither actual traffic nor throughput.
 //! * Peak frame occupancy and admission headroom are **unknown**: sysfs
 //!   exposes no schedule placement, so every [`types::Link`] carries
 //!   `peak_unknown`. Modest averages can hide a microframe that cannot
@@ -59,7 +62,7 @@ pub mod types;
 
 use isols_usb::Snapshot;
 
-pub use types::{Basis, Contributor, HubTt, Link, Translator, TtKey, TtReport};
+pub use types::{Basis, BulkEndpointOnLink, Contributor, HubTt, Link, Translator, TtKey, TtReport};
 
 /// Rank every physical link in the snapshot by the periodic time it
 /// carries.

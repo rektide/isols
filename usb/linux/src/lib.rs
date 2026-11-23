@@ -66,12 +66,20 @@ fn device_state(path: &Path) -> DeviceState {
     }
 }
 
-fn invalidate(endpoints: &mut [Endpoint]) {
-    for ep in endpoints {
+fn invalidate(endpoints: &mut Vec<Endpoint>, first: usize) {
+    let mut stale = endpoints.split_off(first);
+    stale.retain_mut(|ep| {
+        if ep.kind == Kind::Bulk {
+            // It is no longer known to be selected. Unlike periodic demand,
+            // there is no unknown commitment to preserve in the report.
+            return false;
+        }
         ep.bytes = None;
         ep.interval_us = None;
         ep.transactions = 0;
-    }
+        true
+    });
+    endpoints.append(&mut stale);
 }
 
 fn finish_interface(device: &mut Device, warnings: &mut Vec<String>, path: &Path, state: InterfaceState, first: usize) -> bool {
@@ -79,14 +87,14 @@ fn finish_interface(device: &mut Device, warnings: &mut Vec<String>, path: &Path
         return true;
     }
     incomplete(device, warnings, format!("{}: active interface changed during scan", path.display()));
-    invalidate(&mut device.endpoints[first..]);
+    invalidate(&mut device.endpoints, first);
     false
 }
 
 fn finish_device(device: &mut Device, warnings: &mut Vec<String>, path: &Path, state: DeviceState) {
     if device_state(path) != state {
         incomplete(device, warnings, "device or active configuration changed during scan");
-        invalidate(&mut device.endpoints);
+        invalidate(&mut device.endpoints, 0);
         device.tt = None;
     }
 }
@@ -118,7 +126,7 @@ fn tt_mode(device_path: &Path, alternate: u8) -> Option<TtMode> {
 }
 
 /// Read the directory normally mounted at `/sys/bus/usb/devices`.
-/// A device's `complete` flag is false when active demand could not be fully read.
+/// A device's `complete` flag is false when active periodic demand could not be fully read.
 pub fn scan(root: &Path) -> io::Result<Snapshot> {
     let mut names = Vec::new();
     let mut interfaces: BTreeMap<_, Vec<_>> = BTreeMap::new();
@@ -221,25 +229,51 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
                 };
                 let kind = match attrs & 3 {
                     1 => Kind::Isochronous,
+                    2 => Kind::Bulk,
                     3 => Kind::Interrupt,
                     _ => continue,
                 };
                 let address = hex(&ep.join("bEndpointAddress")).and_then(|v| u8::try_from(v).ok());
                 let raw = hex(&ep.join("wMaxPacketSize"));
-                let interval = hex(&ep.join("bInterval")).and_then(|v| u8::try_from(v).ok());
-                let (Some(address), Some(raw), Some(interval)) = (address, raw, interval) else {
-                    incomplete(&mut d, &mut warnings, format!("{}: missing periodic endpoint attributes", ep.display()));
-                    continue;
-                };
                 let path_address = ep
                     .file_name()
                     .and_then(|s| s.to_str())
                     .and_then(|s| s.strip_prefix("ep_"))
                     .and_then(|s| u8::from_str_radix(s, 16).ok());
-                if path_address != Some(address) || address & 0x0f == 0 || address & 0x70 != 0 {
-                    incomplete(&mut d, &mut warnings, format!("{}: endpoint address mismatch or invalid", ep.display()));
+                let Some(address) = address.filter(|&a| path_address == Some(a) && a & 0x0f != 0 && a & 0x70 == 0) else {
+                    let message = format!("{}: missing, mismatched, or invalid endpoint address", ep.display());
+                    if kind == Kind::Bulk {
+                        warnings.push(format!("{}: {message}", d.path));
+                    } else {
+                        incomplete(&mut d, &mut warnings, message);
+                    }
+                    continue;
+                };
+                if kind == Kind::Bulk {
+                    // Bulk has no periodic interval, high-bandwidth multiplier,
+                    // or bytes-per-interval companion data to decode.
+                    let packet_bytes = raw.filter(|raw| (1..=PACKET_MASK).contains(raw)).unwrap_or_else(|| {
+                        warnings.push(format!("{}: {}: missing or invalid bulk max packet size", d.path, ep.display()));
+                        0
+                    });
+                    d.endpoints.push(Endpoint {
+                        configuration,
+                        interface,
+                        alternate,
+                        address,
+                        kind,
+                        bytes: None,
+                        interval_us: None,
+                        packet_bytes,
+                        transactions: 0,
+                    });
                     continue;
                 }
+                let interval = hex(&ep.join("bInterval")).and_then(|v| u8::try_from(v).ok());
+                let (Some(raw), Some(interval)) = (raw, interval) else {
+                    incomplete(&mut d, &mut warnings, format!("{}: missing periodic endpoint attributes", ep.display()));
+                    continue;
+                };
                 let (bytes, transactions) = payload(d.speed_mbps, attrs, raw, interval, address, || {
                     let descriptors = descriptors.as_ref()?;
                     let endpoint = descriptors.endpoints.get(&(interface, alternate, address))?.as_ref()?;
@@ -257,7 +291,7 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
                     kind,
                     bytes,
                     interval_us,
-                    packet_bytes: raw & 0x7ff,
+                    packet_bytes: raw & PACKET_MASK,
                     transactions,
                 });
             }
@@ -275,7 +309,7 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
 }
 
 fn interval_us(speed: f64, kind: &Kind, interval: u8) -> Option<u32> {
-    if interval == 0 {
+    if interval == 0 || *kind == Kind::Bulk {
         return None;
     }
     if speed == 1.5 || speed == 12.0 {
@@ -520,6 +554,83 @@ mod tests {
         assert!(!s.devices["1-1"].complete);
         assert!(!s.warnings.is_empty());
     }
+
+    #[test]
+    fn selected_bulk_endpoint_has_packet_size_but_no_periodic_commitment() {
+        let f = Fixture::new();
+        f.device("12");
+        f.write("1-1:1.0/bNumEndpoints", "02");
+        f.write("1-1:1.0/ep_02/bEndpointAddress", "02");
+        f.write("1-1:1.0/ep_02/bmAttributes", "02");
+        f.write("1-1:1.0/ep_02/wMaxPacketSize", "0040");
+        // An unselected alternate can advertise other endpoints; it is not inventory.
+        let mut inactive = interface(0, 0).to_vec();
+        inactive.extend(endpoint(0x83, 2, 64, 0));
+        f.write("1-1/descriptors", config(1, &inactive));
+
+        let s = scan(&f.0).unwrap();
+        let d = &s.devices["1-1"];
+        assert!(d.complete);
+        assert!(s.warnings.is_empty());
+        let [bulk, iso] = &d.endpoints[..] else {
+            panic!("expected two selected endpoints")
+        };
+        assert_eq!(bulk.kind, Kind::Bulk);
+        assert_eq!((bulk.configuration, bulk.interface, bulk.alternate, bulk.address), (1, 0, 1, 0x02));
+        assert_eq!(bulk.direction(), "OUT");
+        assert_eq!(bulk.max_packet_bytes(), Some(64));
+        assert_eq!((bulk.bytes, bulk.interval_us, bulk.transactions), (None, None, 0));
+        assert_eq!(iso.kind, Kind::Isochronous);
+        assert_eq!((iso.bytes, iso.interval_us, iso.transactions), (Some(582), Some(1000), 1));
+
+        // If selection changes during the scan, bulk is no longer inventory.
+        let mut d = d.clone();
+        let iface = f.0.join("1-1:1.0");
+        let state = interface_state(&iface).unwrap();
+        f.write("1-1:1.0/bAlternateSetting", "0");
+        assert!(!finish_interface(&mut d, &mut Vec::new(), &iface, state, 0));
+        assert_eq!(d.endpoints.len(), 1);
+        assert_eq!(d.endpoints[0].kind, Kind::Isochronous);
+        assert_eq!(d.endpoints[0].bytes, None);
+    }
+
+    #[test]
+    fn missing_bulk_attributes_do_not_taint_periodic_completeness() {
+        let f = Fixture::new();
+        f.device("480");
+        f.write("1-1:1.0/ep_81/bmAttributes", "02");
+        f.write("1-1:1.0/ep_81/wMaxPacketSize", "0200");
+        fs::remove_file(f.0.join("1-1:1.0/ep_81/bInterval")).unwrap();
+        let s = scan(&f.0).unwrap();
+        assert!(s.devices["1-1"].complete);
+        assert_eq!(s.devices["1-1"].endpoints[0].max_packet_bytes(), Some(512));
+        assert!(s.warnings.is_empty());
+
+        fs::remove_file(f.0.join("1-1:1.0/ep_81/wMaxPacketSize")).unwrap();
+
+        let s = scan(&f.0).unwrap();
+        let d = &s.devices["1-1"];
+        assert!(d.complete);
+        assert_eq!(d.endpoints.len(), 1);
+        let ep = &d.endpoints[0];
+        assert_eq!(ep.kind, Kind::Bulk);
+        assert_eq!(ep.direction(), "IN");
+        assert_eq!(ep.max_packet_bytes(), None);
+        assert_eq!((ep.bytes, ep.interval_us), (None, None));
+        assert!(s.warnings.iter().any(|w| w.contains("bulk max packet size")));
+
+        // No reliable direction/address when the sysfs attributes conflict.
+        f.write("1-1:1.0/ep_81/bEndpointAddress", "01");
+        let s = scan(&f.0).unwrap();
+        assert!(s.devices["1-1"].complete);
+        assert!(s.devices["1-1"].endpoints.is_empty());
+        assert!(s.warnings.iter().any(|w| w.contains("endpoint address")));
+
+        // If the type is missing, a periodic endpoint cannot be ruled out.
+        fs::remove_file(f.0.join("1-1:1.0/ep_81/bmAttributes")).unwrap();
+        assert!(!f.scanned_device().complete);
+    }
+
     #[test]
     fn masked_high_speed_reads_only_the_selected_endpoint() {
         let f = Fixture::new();

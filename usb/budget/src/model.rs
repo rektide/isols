@@ -102,7 +102,7 @@ pub fn periodic_budget_us_per_frame(speed_mbps: Option<f64>) -> Option<f64> {
     }
 }
 
-/// Payload-only lower bound for one service interval, in microseconds:
+/// Payload-only lower bound for the given bytes, in microseconds:
 /// payload bits over the link's bits-per-microsecond. At 480 Mb/s this is
 /// the README's `582 × 8 / 480 = 9.7 µs`.
 pub fn payload_us(byte_count: u32, speed_mbps: f64) -> f64 {

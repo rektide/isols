@@ -36,6 +36,7 @@ pub enum TtMode {
 pub enum Kind {
     Isochronous,
     Interrupt,
+    Bulk,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -45,14 +46,23 @@ pub struct Endpoint {
     pub alternate: u8,
     pub address: u8,
     pub kind: Kind,
-    /// Maximum payload across all transactions in one service opportunity.
+    /// Maximum periodic payload across all transactions in one service opportunity. Not applicable to bulk.
     pub bytes: Option<u32>,
+    /// Periodic service interval. Not applicable to bulk.
     pub interval_us: Option<u32>,
+    /// Maximum payload per packet. Zero means an unavailable max packet size for bulk.
     pub packet_bytes: u16,
+    /// Periodic transactions per service opportunity. Not applicable (zero) for bulk.
     pub transactions: u8,
 }
 
 impl Endpoint {
+    /// Maximum payload per packet, if available. Only periodic endpoints can advertise zero.
+    pub fn max_packet_bytes(&self) -> Option<u16> {
+        (self.kind != Kind::Bulk || self.packet_bytes != 0).then_some(self.packet_bytes)
+    }
+
+    /// `"IN"` or `"OUT"` as encoded in bit 7 of the endpoint address.
     pub fn direction(&self) -> &'static str {
         if self.address & 0x80 == 0 { "OUT" } else { "IN" }
     }
