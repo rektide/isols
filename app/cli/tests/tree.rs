@@ -176,6 +176,30 @@ impl Sysfs {
     }
 }
 
+fn node_path(line: &str) -> Option<&str> {
+    line.trim_start_matches([' ', '│', '├', '└', '─']).split_whitespace().next()
+}
+
+fn node_line<'a>(tree: &'a str, path: &str) -> Option<&'a str> {
+    tree.lines().find(|line| node_path(line) == Some(path))
+}
+
+#[track_caller]
+fn node<'a>(tree: &'a str, path: &str) -> &'a str {
+    node_line(tree, path).unwrap_or_else(|| panic!("missing {path} in:\n{tree}"))
+}
+
+fn tt_badge(line: &str) -> Option<&str> {
+    line.split_once("[TT ")?.1.split_once(']').map(|(badge, _)| badge)
+}
+
+fn demand(line: &str) -> &str {
+    line.rsplit("  ")
+        .map(|field| field.strip_prefix("uplink: ").unwrap_or(field))
+        .find(|field| ["ISO ", "INT ", "BULK "].iter().any(|kind| field.starts_with(kind)))
+        .unwrap_or("")
+}
+
 #[test]
 fn human_defaults_to_a_grouped_numeric_tree_without_a_tty() {
     let sys = Sysfs::topology();
@@ -187,26 +211,19 @@ fn human_defaults_to_a_grouped_numeric_tree_without_a_tty() {
     );
     let labels = tree
         .lines()
-        .filter_map(|line| {
-            line.split_once(" → ")
-                .and_then(|(port, label)| label.split_whitespace().next().map(|path| (port, path)))
-        })
+        .filter_map(node_path)
+        .filter(|path| path.starts_with("usb") || path.starts_with("2-"))
         .collect::<Vec<_>>();
     assert_eq!(
         labels,
-        [
-            ("    Root port 2", "2-2"),
-            ("      Hub port 2", "2-2.2"),
-            ("        Hub port 1", "2-2.2.1"),
-            ("        Hub port 2", "2-2.2.2"),
-            ("      Hub port 10", "2-2.10"),
-            ("    Root port 3", "2-3"),
-            ("      Hub port 1", "2-3.1"),
-            ("      Hub port 2", "2-3.2"),
-            ("    Root port 10", "2-10"),
-        ],
+        ["usb2", "2-2", "2-2.2", "2-2.2.1", "2-2.2.2", "2-2.10", "2-3", "2-3.1", "2-3.2", "2-10", "usb10"],
     );
-    assert!(tree.find("  Root hub usb2").unwrap() < tree.find("  Root hub usb10").unwrap());
+    let first = node(&tree, "2-2.2.1");
+    let last = node(&tree, "2-2.2.2");
+    assert!(first.split_once("2-2.2.1").unwrap().0.ends_with("├─ "), "{first}");
+    assert!(last.split_once("2-2.2.2").unwrap().0.ends_with("└─ "), "{last}");
+    assert!(first.contains('│') && last.contains('│'), "{tree}");
+    assert!(first.contains("Example DAC") && first.contains("12M"), "{first}");
 }
 
 #[test]
@@ -267,27 +284,27 @@ fn explicit_tree_jsonl_has_routes_and_default_jsonl_still_reports_links() {
     assert_eq!(row["data"]["number"], 1);
     let link = links.iter().find(|link| link["type"] == "link" && link["data"]["path"] == "2-2.2.1").unwrap();
     assert_eq!(row["data"]["link"], link["data"]);
+    assert_eq!(tree, sys.rows(&["tree", "--count", "--breakdown", "--format", "jsonl"]));
 }
 
 #[test]
 fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     let sys = Sysfs::topology();
     let tree = sys.run(&[]);
-    let port_line = |path: &str| tree.lines().find(|line| line.contains(&format!("→ {path}  "))).unwrap();
+    let port_line = |path: &str| node(&tree, path);
     let uplink = port_line("2-2");
-    assert!(uplink.contains("TT per port"), "{uplink}");
-    assert!(
-        uplink.contains("shared uplink · ISO OUT 0.86% payload-only lower bound · split timing unknown"),
-        "{uplink}"
-    );
-    assert!(port_line("2-2.2").contains("TT 2-2 port 2"));
-    assert!(port_line("2-2.2.1").contains("TT 2-2 port 2"));
-    assert!(port_line("2-2.2.2").contains("TT 2-2 port 2"));
-    assert!(port_line("2-2.10").contains("TT 2-2 port 10"));
-    assert!(port_line("2-3.1").contains("TT 2-3 shared"));
-    assert!(port_line("2-3.2").contains("TT 2-3 shared"));
-    assert!(tree.contains("TT slow-side avg: shared "));
-    assert!(!port_line("2-10").contains("TT"));
+    let badge = tt_badge(uplink).unwrap();
+    assert!(badge.contains("2 used / 12 total") && badge.contains("max 31.91% port 2"), "{badge}");
+    assert!(uplink.contains("uplink: ISO 0.86%* out"), "{uplink}");
+    assert_eq!(tt_badge(port_line("2-2.2")), Some("port 2"));
+    assert_eq!(tt_badge(port_line("2-2.2.1")), Some("port 2"));
+    assert_eq!(tt_badge(port_line("2-2.2.2")), Some("port 2"));
+    assert_eq!(tt_badge(port_line("2-2.10")), Some("port 10"));
+    assert_eq!(tt_badge(port_line("2-3.1")), Some("shared"));
+    assert_eq!(tt_badge(port_line("2-3.2")), Some("shared"));
+    let shared = tt_badge(port_line("2-3")).unwrap();
+    assert!(shared.contains("1 used / 1 total") && shared.contains("max 21.45%"), "{shared}");
+    assert_eq!(tt_badge(port_line("2-10")), None);
 
     let rows = sys.rows(&["tree", "--format", "jsonl"]);
     let link = |path: &str| &rows.iter().find(|row| row["type"] == "port" && row["data"]["path"] == path).unwrap()["data"]["link"];
@@ -303,17 +320,28 @@ fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     assert!(link("2-10")["translator"].is_null());
 }
 
-fn port<'a>(rows: &'a [Value], path: &str) -> &'a Value {
-    &rows.iter().find(|row| row["type"] == "port" && row["data"]["path"] == path).unwrap()["data"]
+#[test]
+fn filtered_multi_tt_badge_includes_hidden_ports_and_their_maximum() {
+    let sys = Sysfs::topology();
+    sys.peripheral("2-2.11", "Interrupt only", &[("81", "03", "0008", "01")]);
+
+    let full = sys.run(&["tree"]);
+    let badge = tt_badge(node(&full, "2-2")).unwrap();
+    assert!(badge.contains("3 used / 12 total") && badge.contains("max 31.91% port 2"), "{badge}");
+
+    let selected = sys.run(&["tree", "--only", "int"]);
+    assert!(
+        node_line(&selected, "2-2.2").is_none() && node_line(&selected, "2-2.10").is_none(),
+        "{selected}"
+    );
+    assert_eq!(tt_badge(node(&selected, "2-2.11")), Some("port 11"));
+    let hub = node(&selected, "2-2");
+    assert_eq!(tt_badge(hub), Some(badge));
+    assert_eq!(demand(hub), "INT 0.01%* in");
 }
 
-fn demand<'a>(tree: &'a str, path: &str) -> &'a str {
-    tree.lines()
-        .find(|line| line.contains(&format!("→ {path}  ")))
-        .unwrap()
-        .split_once(" · ")
-        .unwrap()
-        .1
+fn port<'a>(rows: &'a [Value], path: &str) -> &'a Value {
+    &rows.iter().find(|row| row["type"] == "port" && row["data"]["path"] == path).unwrap()["data"]
 }
 
 #[test]
@@ -345,21 +373,33 @@ fn link_models_bounds_and_unknowns_follow_their_endpoint_directions() {
     .unwrap();
 
     let tree = sys.run(&["tree"]);
+    let mixed = node(&tree, "2-1.1");
+    assert_eq!(demand(mixed), "ISO 10.83% in / 5.74% out · INT 0.83% in / 3.53% out · BULK 1 in / 1 out");
+    assert!(!mixed.contains("[incomplete]"), "{mixed}");
+    let unknown = node(&tree, "2-1.2");
+    assert_eq!(demand(unknown), "INT ? out");
+    assert!(unknown.contains("[incomplete]"), "{unknown}");
+    let uplink = node(&tree, "2-1");
     assert_eq!(
-        demand(&tree, "2-1.1"),
-        "ISO IN avg 10.83% modeled | ISO OUT avg 5.74% modeled | INT IN avg 0.83% modeled | INT OUT avg 3.53% modeled | BULK IN 1 endpoint | BULK OUT 1 endpoint · TT 2-1 shared"
+        demand(uplink),
+        "ISO 0.53%* in / 0.11%* out · INT 0.01%* in / (0.05%* + ?) out · BULK 1 in / 1 out"
     );
-    assert_eq!(demand(&tree, "2-1.2"), "INT OUT average unknown · incomplete demand · TT 2-1 shared");
+    assert!(tt_badge(uplink).unwrap().contains("max unknown"), "{uplink}");
+    assert!(uplink.contains("[incomplete]"), "{uplink}");
+
+    let counted = sys.run(&["tree", "--only", "iso", "--count"]);
+    assert_eq!(demand(node(&counted, "2-1")), "ISO 0.53%* 2 in / 0.11%* 1 out");
+
+    let breakdown = sys.run(&["tree", "--count", "--breakdown"]);
     assert_eq!(
-        demand(&tree, "2-1"),
+        demand(node(&breakdown, "2-1")),
         concat!(
-            "shared uplink · ISO IN avg 0.31% modeled · 0.21% payload-only lower bound · split timing unknown",
-            " | ISO OUT 0.11% payload-only lower bound · split timing unknown",
-            " | INT IN 0.01% payload-only lower bound · split timing unknown",
-            " | INT OUT 0.05% payload-only lower bound · additional demand unknown · split timing unknown",
-            " | BULK IN 1 endpoint | BULK OUT 1 endpoint · incomplete demand",
-        )
+            "ISO (0.31% modeled + 0.21% payload) 2 in / 0.11% payload 1 out",
+            " · INT 0.01% payload 1 in / (0.05% payload + ?) 2 out",
+            " · BULK 1 in / 1 out",
+        ),
     );
+    assert_eq!(demand(node(&breakdown, "2-1.2")), "INT ? 1 out");
 }
 
 #[test]
@@ -377,17 +417,17 @@ fn bulk_only_reports_routed_endpoint_counts_and_filters_out_periodic_demand() {
     sys.audio("2-1.2", "0060");
 
     let tree = sys.run(&["tree"]);
-    assert_eq!(demand(&tree, "2-1.1.2"), "BULK IN 2 endpoints | BULK OUT 1 endpoint · TT 2-1 shared");
-    assert_eq!(demand(&tree, "2-1.1.3"), "BULK OUT 1 endpoint · TT 2-1 shared");
-    assert_eq!(demand(&tree, "2-1.1"), "BULK IN 2 endpoints | BULK OUT 2 endpoints · TT 2-1 shared");
+    assert_eq!(demand(node(&tree, "2-1.1.2")), "BULK 2 in / 1 out");
+    assert_eq!(demand(node(&tree, "2-1.1.3")), "BULK 1 out");
+    assert_eq!(demand(node(&tree, "2-1.1")), "BULK 2 in / 2 out");
+    let all_badge = tt_badge(node(&tree, "2-1")).unwrap();
 
-    let tree = sys.run(&["tree", "--only", "bulk"]);
-    assert!(tree.contains("BULK endpoint counts (utilization unknown)"), "{tree}");
-    assert_eq!(demand(&tree, "2-1"), "BULK IN 2 endpoints | BULK OUT 2 endpoints");
-    assert!(
-        !tree.contains("→ 2-1.2  ") && !tree.contains("TT slow-side avg:") && !tree.contains('%'),
-        "{tree}"
-    );
+    let bulk_tree = sys.run(&["tree", "--only", "bulk"]);
+    assert!(bulk_tree.contains("BULK endpoint counts (utilization unknown)"), "{bulk_tree}");
+    let hub = node(&bulk_tree, "2-1");
+    assert_eq!(demand(hub), "BULK 2 in / 2 out");
+    assert_eq!(tt_badge(hub), Some(all_badge));
+    assert!(node_line(&bulk_tree, "2-1.2").is_none(), "{bulk_tree}");
 
     let all = sys.rows(&["tree", "--format", "jsonl"]);
     let selected = sys.rows(&["tree", "--only", "bulk", "--format", "jsonl"]);
@@ -412,7 +452,7 @@ fn bulk_only_reports_routed_endpoint_counts_and_filters_out_periodic_demand() {
     );
     let alias = sys.command().arg0("isols-tree").args(["--only", "bulk"]).output().unwrap();
     assert!(alias.status.success(), "{}", String::from_utf8_lossy(&alias.stderr));
-    assert_eq!(alias.stdout, tree.as_bytes());
+    assert_eq!(alias.stdout, bulk_tree.as_bytes());
 }
 
 #[test]
@@ -435,11 +475,13 @@ fn selecting_one_kind_recalculates_mixed_links_and_shared_tt_demand() {
     let root = all.iter().find(|row| row["type"] == "root_hub" && row["data"]["path"] == "usb10").unwrap();
     assert_eq!(root["data"]["device"]["endpoints"][0]["kind"], "interrupt");
     let human = sys.run(&[]);
-    let mixed = human.lines().find(|line| line.contains("→ 2-2.1.1  ")).unwrap();
-    assert!(mixed.contains("ISO OUT avg ") && mixed.contains(" | INT IN avg "), "{mixed}");
-    assert_eq!(demand(&human, "2-2.4"), "BULK IN 1 endpoint · TT 2-2 shared");
-    let tt = human.lines().find(|line| line.contains("TT slow-side avg:")).unwrap();
-    assert!(tt.contains("shared ISO ") && tt.contains(" | INT "), "{tt}");
+    let mixed = node(&human, "2-2.1.1");
+    assert_eq!(demand(mixed), "ISO 23.68% out · INT 1.76% in");
+    assert_eq!(demand(node(&human, "2-2.4")), "BULK 1 in");
+    let badge = tt_badge(node(&human, "2-2")).unwrap();
+    // All downstream periodic traffic shares the same slow-side frame, even
+    // though it travels through three physical ports of the high-speed hub.
+    assert!(badge.contains("1 used / 1 total") && badge.contains("max 35.33%"), "{badge}");
 
     for (kind, other, label, other_path, path) in [("iso", "int", "isochronous", "2-2.3", "2-2.2"), ("int", "iso", "interrupt", "2-2.2", "2-2.3")] {
         let selected = sys.rows(&["tree", "--only", kind, "--format", "jsonl"]);
@@ -476,14 +518,12 @@ fn selecting_one_kind_recalculates_mixed_links_and_shared_tt_demand() {
         assert_eq!(translator[format!("{other}_us")].as_f64(), Some(0.0));
 
         let human = sys.run(&["tree", "--only", kind]);
-        assert!(human.contains("→ 2-2.1.1  ") && human.contains(&format!("→ {path}  ")), "{human}");
-        assert!(!human.contains(&format!("→ {other_path}  ")) && !human.contains("Bulk only"), "{human}");
-        let mixed = demand(&human, "2-2.1.1");
-        assert!(mixed.starts_with(if kind == "iso" { "ISO OUT avg " } else { "INT IN avg " }), "{mixed}");
-        assert!(!mixed.contains(" | "), "{mixed}");
-        let tt = human.lines().find(|line| line.contains("TT slow-side avg:")).unwrap();
-        assert!(tt.contains(&format!("shared {} ", kind.to_ascii_uppercase())), "{tt}");
-        assert!(!tt.contains(&other.to_ascii_uppercase()), "{tt}");
+        assert!(node_line(&human, path).is_some(), "{human}");
+        assert!(node_line(&human, other_path).is_none() && node_line(&human, "2-2.4").is_none(), "{human}");
+        assert_eq!(demand(node(&human, "2-2.1.1")), if kind == "iso" { "ISO 23.68% out" } else { "INT 1.76% in" });
+        let hub = node(&human, "2-2");
+        assert_eq!(tt_badge(hub), Some(badge));
+        assert!(!demand(hub).contains(&other.to_ascii_uppercase()), "{hub}");
         let alias = sys.command().arg0("isols-tree").args(["--only", kind]).output().unwrap();
         assert!(alias.status.success(), "{}", String::from_utf8_lossy(&alias.stderr));
         assert_eq!(alias.stdout, human.as_bytes());
@@ -512,9 +552,27 @@ fn filtering_preserves_missing_ancestors_and_unknown_periodic_demand() {
         assert!(rows.iter().any(|row| row["type"] == "warning"));
     }
     let bulk = sys.run(&["tree", "--only", "bulk"]);
-    assert!(
-        bulk.lines().any(|line| line.ends_with("9-1.2 [not observed] · BULK endpoint count unknown")),
-        "{bulk}"
-    );
-    assert_eq!(demand(&bulk, "9-1"), "BULK endpoint count unknown · incomplete demand");
+    let gap = node(&bulk, "9-1.2");
+    assert!(gap.contains("[not observed]") && gap.contains("[incomplete]"), "{gap}");
+    let hub = node(&bulk, "9-1");
+    assert!(hub.contains("[incomplete]"), "{hub}");
+    assert_eq!(demand(hub), "");
+}
+
+#[test]
+fn known_zero_is_omitted_but_tiny_nonzero_periodic_demand_is_visible() {
+    let sys = Sysfs::new();
+    sys.root_hub("usb2", None, "480");
+    sys.audio("2-1", "0000");
+    sys.peripheral("2-2", "Tiny commitment", &[("81", "09", "0001", "09")]);
+
+    let tree = sys.run(&["tree", "--only", "iso"]);
+    let zero = node(&tree, "2-1");
+    assert_eq!(demand(zero), "");
+    assert!(!zero.contains("[incomplete]"), "{zero}");
+    assert_eq!(demand(node(&tree, "2-2")), "ISO <0.01% in");
+
+    let tree = sys.run(&["tree", "--only", "iso", "--count", "--breakdown"]);
+    assert_eq!(demand(node(&tree, "2-1")), "");
+    assert_eq!(demand(node(&tree, "2-2")), "ISO <0.01% modeled 1 in");
 }
