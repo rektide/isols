@@ -2,8 +2,8 @@ use crate::{
     output::{Output, literal},
     report::device,
 };
-use isols_budget::{Basis, HubTt, Link, TtReport};
-use isols_usb::{Device, Snapshot};
+use isols_budget::{Basis, HubTt, Link, TtReport, model::is_high_speed};
+use isols_usb::{Device, Kind, Snapshot};
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -94,28 +94,70 @@ fn average(us_per_ms: f64) -> String {
     }
 }
 
-fn link_demand(link: &Link, links: &BTreeMap<&str, &Link>) -> String {
-    let modeled = link.iso_modeled_us + link.int_modeled_us;
-    let payload = link.iso_payload_us + link.int_payload_us;
-    let partial = link.unknown_total() != 0 || !link.complete || link.includes_incomplete;
-    let payload_only = link.contributors.iter().any(|c| c.basis == Basis::PayloadOnly);
-    let split = link.speed_mbps == Some(480.0) && (payload_only || link.tt.is_some());
-    let mut text = if split || payload_only {
-        let mut summary = if split { "shared uplink · ".to_owned() } else { String::new() };
-        if modeled > 0.0 {
-            summary.push_str(&format!("avg {} modeled · ", average(modeled)));
-        }
-        if payload_only {
-            summary.push_str(&format!("{} payload-only lower bound · ", average(payload)));
-        }
-        summary.push_str(if split { "split timing unknown" } else { "timing unknown" });
-        summary
-    } else if partial && modeled == 0.0 {
-        "average unknown".to_owned()
-    } else {
-        format!("avg {}{}", average(modeled), if partial { " known" } else { "" })
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Isochronous => "ISO",
+        Kind::Interrupt => "INT",
+    }
+}
+
+fn kinds(only: Option<Kind>) -> impl Iterator<Item = Kind> {
+    [Kind::Isochronous, Kind::Interrupt]
+        .into_iter()
+        .filter(move |&kind| only.is_none_or(|selected| selected == kind))
+}
+
+fn link_kind_demand(link: &Link, links: &BTreeMap<&str, &Link>, kind: Kind, incomplete: bool) -> String {
+    let (modeled, payload, unknown) = match kind {
+        Kind::Isochronous => (link.iso_modeled_us, link.iso_payload_us, link.iso_unknown),
+        Kind::Interrupt => (link.int_modeled_us, link.int_payload_us, link.int_unknown),
     };
-    if partial {
+    let high_speed = link.speed_mbps.is_some_and(is_high_speed);
+    let (mut has_modeled, mut has_payload, mut unknown_split) = (false, false, false);
+    for c in link.contributors.iter().filter(|c| c.kind == kind) {
+        match c.basis {
+            Basis::Modeled => has_modeled = true,
+            Basis::PayloadOnly => has_payload = true,
+            // Missing descriptors can make split timing unknown without
+            // contributing even a payload lower bound.
+            Basis::Unknown => unknown_split |= high_speed && links.get(c.device.as_str()).is_some_and(|leaf| leaf.translator.is_some()),
+        }
+    }
+    let mut parts = Vec::new();
+    if modeled > 0.0 || (has_modeled && !has_payload && unknown == 0 && !incomplete) {
+        parts.push(format!("avg {} modeled", average(modeled)));
+    }
+    if has_payload {
+        parts.push(format!("{} payload-only lower bound", average(payload)));
+    }
+    if unknown != 0 || (incomplete && parts.is_empty()) {
+        parts.push(if parts.is_empty() { "average unknown" } else { "additional demand unknown" }.to_owned());
+    }
+    if unknown_split || (high_speed && has_payload) {
+        parts.push("split timing unknown".to_owned());
+    } else if has_payload {
+        parts.push("timing unknown".to_owned());
+    }
+    if parts.is_empty() {
+        parts.push("none".to_owned());
+    }
+    format!("{} {}", kind_label(kind), parts.join(" · "))
+}
+
+fn link_demand(link: &Link, links: &BTreeMap<&str, &Link>, only: Option<Kind>, incomplete: bool) -> String {
+    let shared_uplink = link.speed_mbps.is_some_and(is_high_speed) && (link.tt.is_some() || link.contributors.iter().any(|c| c.basis == Basis::PayloadOnly));
+    let mut text = if link.contributors.is_empty() && !incomplete {
+        only.map_or_else(|| "no periodic endpoints".to_owned(), |kind| format!("no {} endpoints", kind_label(kind)))
+    } else {
+        kinds(only)
+            .map(|kind| link_kind_demand(link, links, kind, incomplete))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    if shared_uplink {
+        text.insert_str(0, "shared uplink · ");
+    }
+    if incomplete || link.unknown_total() != 0 {
         text.push_str(" · incomplete demand");
     }
     if let Some(tt) = &link.translator {
@@ -130,30 +172,50 @@ fn link_demand(link: &Link, links: &BTreeMap<&str, &Link>) -> String {
     text
 }
 
-fn translator_demand(tt: &TtReport) -> Option<String> {
+fn translator_demand(tt: &TtReport, only: Option<Kind>, incomplete: bool) -> Option<String> {
     if tt.translators.is_empty() || tt.mode == HubTt::Unknown {
         // Do not show an assumed single schedule when the active mode is unknown.
         return None;
     }
     let loads = tt.translators.iter().map(|translator| {
-        let us = translator.iso_us + translator.int_us;
-        let unknown = translator.iso_unknown + translator.int_unknown;
         let label = translator.port.map_or_else(|| "shared".to_owned(), |port| format!("port {port}"));
-        let demand = match (unknown, us > 0.0) {
-            (0, _) => average(us),
-            (_, true) => format!("{} + unknown", average(us)),
-            _ => "unknown".to_owned(),
-        };
+        let demand = kinds(only)
+            .map(|kind| {
+                let (us, unknown) = match kind {
+                    Kind::Isochronous => (translator.iso_us, translator.iso_unknown),
+                    Kind::Interrupt => (translator.int_us, translator.int_unknown),
+                };
+                let demand = match (us > 0.0, unknown != 0) {
+                    (true, true) => format!("{} modeled + unknown", average(us)),
+                    (false, true) => "unknown".to_owned(),
+                    (false, false) if incomplete => "none modeled".to_owned(),
+                    (_, false) => format!("{} modeled", average(us)),
+                };
+                format!("{} {demand}", kind_label(kind))
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
         format!("{label} {demand}")
     });
-    Some(format!("TT slow-side avg: {} of each translator's frame", loads.collect::<Vec<_>>().join(", ")))
+    let caveat = if incomplete { " · incomplete demand" } else { "" };
+    Some(format!(
+        "TT slow-side avg: {} (% of each translator's frame){caveat}",
+        loads.collect::<Vec<_>>().join("; ")
+    ))
 }
 
-pub fn show(out: &mut Output<'_>, usb: &Snapshot) -> io::Result<()> {
-    out.heading("USB topology · selected periodic demand (average % of link time; peak/headroom unknown)")?;
+/// `usb` is already projected to the selected kind when `only` is present.
+pub fn show(out: &mut Output<'_>, usb: &Snapshot, only: Option<Kind>) -> io::Result<()> {
+    let scope = only.map_or("periodic", kind_label);
+    out.heading(&format!(
+        "USB topology · selected {scope} demand (average % of link time; peak/headroom unknown)"
+    ))?;
     let groups = controllers(usb);
     if groups.is_empty() {
-        return out.heading("No USB devices found.");
+        return match only {
+            Some(kind) => out.heading(&format!("No selected {} endpoints or incomplete devices found.", kind_label(kind))),
+            None => out.heading("No USB devices found."),
+        };
     }
 
     let links = isols_budget::links(usb);
@@ -187,6 +249,15 @@ pub fn show(out: &mut Output<'_>, usb: &Snapshot) -> io::Result<()> {
                 },
             )?;
 
+            // Attribution cannot cross an unobserved segment. A reported
+            // ancestor above a gap therefore has at most partial demand.
+            let mut gaps_below = BTreeSet::new();
+            for mut gap in nodes.ports.iter().copied().filter(|p| !usb.devices.contains_key(*p)) {
+                while let Some((parent, _)) = gap.rsplit_once('.') {
+                    gaps_below.insert(parent);
+                    gap = parent;
+                }
+            }
             let mut ports: Vec<_> = nodes.ports.into_iter().collect();
             ports.sort_by_cached_key(|p| path_order(p));
             for path in ports {
@@ -207,9 +278,18 @@ pub fn show(out: &mut Output<'_>, usb: &Snapshot) -> io::Result<()> {
                 out.row("port", &row, || {
                     let indent = "  ".repeat(2 + chain.matches('.').count());
                     let label = row.device.map_or_else(|| format!("{path} [not observed]"), device);
-                    let demand = link.map_or_else(|| "average unknown".to_owned(), |link| link_demand(link, &links));
+                    let incomplete = gaps_below.contains(path) || link.is_none_or(|link| !link.complete || link.includes_incomplete);
+                    let demand = link.map_or_else(
+                        || {
+                            kinds(only)
+                                .map(|kind| format!("{} average unknown", kind_label(kind)))
+                                .collect::<Vec<_>>()
+                                .join(" | ")
+                        },
+                        |link| link_demand(link, &links, only, incomplete),
+                    );
                     let mut line = format!("{indent}{role} {number} → {label} · {demand}");
-                    if let Some(tt) = link.and_then(|link| link.tt.as_ref()).and_then(translator_demand) {
+                    if let Some(tt) = link.and_then(|link| translator_demand(link.tt.as_ref()?, only, incomplete)) {
                         line.push_str(&format!("\n{indent}  {tt}"));
                     }
                     line
