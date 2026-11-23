@@ -54,6 +54,8 @@ Use paths from **your** tree for `explain`. Each controller can own several logi
 
 ### Reading endpoint types and directions in the tree
 
+The tree includes empty roots (`[empty]`) and PCI USB host controllers with `[no root hubs]`. `isols tree --hide-empty` keeps only roots and controllers with attached USB devices, including idle devices. `--only` still selects matching endpoint routes. Controller lines use local PCI product names when available, falling back to numeric IDs.
+
 A hub row describes two things: its own translators in brackets, and the link to its parent after `uplink:`. For example, a high-speed hub on `3-3` can forward X-Fi traffic without using any of its own translators when the X-Fi is plugged into a second hub on `3-3.4`:
 
 ```text

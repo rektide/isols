@@ -78,6 +78,9 @@ enum View {
         /// Separate modeled transaction time from payload-only bounds in the human tree.
         #[arg(long)]
         breakdown: bool,
+        /// Hide empty root hubs and controllers with no attached USB devices.
+        #[arg(long)]
+        hide_empty: bool,
     },
     /// List selected ISO, interrupt and bulk endpoints, with optional PCM details.
     Endpoints {
@@ -133,6 +136,7 @@ impl Cli {
                 only: None,
                 count: false,
                 breakdown: false,
+                hide_empty: false,
             },
             Format::Jsonl => &View::Links,
         });
@@ -161,7 +165,12 @@ impl Cli {
         }
         match view {
             View::Links => report::links(&mut out, &sample.usb)?,
-            View::Tree { only, count, breakdown } => {
+            View::Tree {
+                only,
+                count,
+                breakdown,
+                hide_empty,
+            } => {
                 let kind = only.map(Kind::from);
                 let human = (self.format == Format::Human).then(|| {
                     let full = isols_budget::links(&sample.usb);
@@ -183,8 +192,9 @@ impl Cli {
                         only: kind,
                         count: *count,
                         breakdown: *breakdown,
+                        hide_empty: *hide_empty,
                     },
-                    &isols_linux::pci::controllers(&sample.usb),
+                    &isols_linux::pci::controllers(&sample.usb, (!hide_empty && kind.is_none()).then_some(self.sysfs.as_path())),
                 )?;
             }
             View::Endpoints { only } => report::endpoints(&mut out, &sample, None, only.map(Kind::from))?,

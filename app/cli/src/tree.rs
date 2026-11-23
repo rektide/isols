@@ -13,6 +13,7 @@ use std::{
 
 #[derive(Clone, Copy)]
 pub struct Options {
+    pub hide_empty: bool,
     pub only: Option<Kind>,
     pub count: bool,
     pub breakdown: bool,
@@ -41,6 +42,7 @@ struct Controller<'a> {
 
 #[derive(Serialize)]
 struct RootHub<'a> {
+    empty: bool,
     path: &'a str,
     bus: Option<u32>,
     controller: Option<&'a str>,
@@ -199,12 +201,27 @@ pub fn show(
     opt: Options,
     pci: &BTreeMap<String, isols_linux::pci::PciController>,
 ) -> io::Result<()> {
-    let groups = controllers(usb);
+    let mut groups = controllers(usb);
+    if opt.hide_empty {
+        for group in &mut groups {
+            group.buses.retain(|(_, bus)| !bus.ports.is_empty());
+        }
+        groups.retain(|g| !g.buses.is_empty());
+    } else if opt.only.is_none() {
+        for id in pci.keys() {
+            if !groups.iter().any(|g| g.id == Some(id)) {
+                groups.push(Group {
+                    id: Some(id),
+                    buses: Vec::new(),
+                });
+            }
+        }
+    }
     if groups.is_empty() {
         return out.heading(if opt.only.is_some() {
             "No matching endpoints or incomplete devices found."
         } else {
-            "No USB devices found."
+            "No attached USB devices found."
         });
     }
     let links: BTreeMap<_, _> = links.iter().map(|l| (l.path.as_str(), l)).collect();
@@ -241,6 +258,9 @@ pub fn show(
                     }
                     line.push_str(&literal(label));
                 }
+                if group.buses.is_empty() {
+                    line.push_str("  [no root hubs]");
+                }
                 line
             },
         )?;
@@ -251,12 +271,20 @@ pub fn show(
             out.row(
                 "root_hub",
                 RootHub {
+                    empty: nodes.ports.is_empty(),
                     path: &root,
                     bus: bus.parse().ok(),
                     controller: group.id,
                     device: nodes.root,
                 },
-                || format!("{}{root}  {}", branch(last_bus), nodes.root.map_or_else(|| "[not observed]".into(), speed)),
+                || {
+                    format!(
+                        "{}{root}  {}{}",
+                        branch(last_bus),
+                        nodes.root.map_or_else(|| "[not observed]".into(), speed),
+                        if nodes.ports.is_empty() { "  [empty]" } else { "" }
+                    )
+                },
             )?;
             let mut ports: Vec<_> = nodes.ports.into_iter().collect();
             ports.sort_by_cached_key(|p| p.split(['-', '.']).map(|n| n.parse::<u32>().ok()).collect::<Vec<_>>());

@@ -268,6 +268,47 @@ fn matching_controller_names_do_not_merge_distinct_sysfs_parents() {
 }
 
 #[test]
+fn empty_root_and_rootless_pci_host_can_be_hidden_but_idle_device_stays() {
+    let sys = Sysfs::new();
+    sys.root_hub("usb1", Some("pci/active"), "480");
+    sys.root_hub("usb2", Some("pci/active"), "5000");
+    device(&sys.0.join("devices/1-1"), "Idle peripheral", "12", "0", "0");
+    // Mount the same fixture at the conventional sysfs bus paths so the
+    // inventory finds a second controller not reachable from any USB node.
+    let usb = sys.0.join("bus/usb/devices");
+    fs::create_dir_all(&usb).unwrap();
+    for e in fs::read_dir(sys.0.join("devices")).unwrap().flatten() {
+        symlink(e.path(), usb.join(e.file_name())).unwrap();
+    }
+    let pci = sys.0.join("bus/pci/devices");
+    for (name, class) in [("rootless", "0x0c0330"), ("gadget", "0x0c03fe")] {
+        attrs(&pci.join(name), &[("class", class), ("uevent", "PCI_ID=FFFE:FFFC\n")]);
+    }
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_isols"))
+            .arg("--sysfs")
+            .arg(&usb)
+            .arg("tree")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let all = run(&[]);
+    assert!(
+        all.contains("usb2  5G  [empty]") && all.lines().any(|l| l.starts_with("Controller rootless  ") && l.ends_with("[no root hubs]")),
+        "{all}"
+    );
+    assert!(!all.contains("gadget"));
+    let attached = run(&["--hide-empty"]);
+    assert!(
+        attached.contains("Idle peripheral") && !attached.contains("usb2") && !attached.contains("rootless"),
+        "{attached}"
+    );
+}
+
+#[test]
 fn explicit_tree_jsonl_has_routes_and_default_jsonl_still_reports_links() {
     let sys = Sysfs::topology();
     let links = sys.rows(&["--format", "jsonl"]);
@@ -380,10 +421,7 @@ fn link_models_bounds_and_unknowns_follow_their_endpoint_directions() {
     assert_eq!(demand(unknown), "INT ? out");
     assert!(unknown.contains("[incomplete]"), "{unknown}");
     let uplink = node(&tree, "2-1");
-    assert_eq!(
-        demand(uplink),
-        "ISO 0.53% in / 0.11% out · INT 0.01% in / (0.05% + ?) out · BULK 1 in / 1 out"
-    );
+    assert_eq!(demand(uplink), "ISO 0.53% in / 0.11% out · INT 0.01% in / (0.05% + ?) out · BULK 1 in / 1 out");
     assert!(tt_badge(uplink).unwrap().contains("max unknown"), "{uplink}");
     assert!(uplink.contains("[incomplete]"), "{uplink}");
 

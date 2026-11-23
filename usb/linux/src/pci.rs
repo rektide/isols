@@ -47,26 +47,45 @@ fn names<'a>(db: &'a str, id: &str) -> (Option<&'a str>, Option<&'a str>) {
 /// Keyed by the same canonical controller directories used in the snapshot.
 /// PCI IDs remain available without a local name database. Non-PCI hosts
 /// (e.g. platform USB controllers) need not have an entry.
-pub fn controllers(usb: &Snapshot) -> BTreeMap<String, PciController> {
+pub fn controllers(usb: &Snapshot, inventory_from: Option<&Path>) -> BTreeMap<String, PciController> {
     let db = std::cell::LazyCell::new(|| {
         ["/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids", "/usr/share/pci.ids"]
             .iter()
             .find_map(|p| fs::read_to_string(p).ok())
             .unwrap_or_default()
     });
-    let paths: std::collections::BTreeSet<_> = usb
+    let mut paths: std::collections::BTreeSet<_> = usb
         .devices
         .values()
         .filter(|d| d.path.starts_with("usb"))
-        .filter_map(|d| d.controller.as_deref())
+        .filter_map(|d| d.controller.clone())
         .collect();
+    // Read the sibling PCI bus from this sysfs mount only. A flat USB-only
+    // fixture must never pick up controllers from the machine running it.
+    if let Some(root) = inventory_from.and_then(|p| p.canonicalize().ok())
+        && root.ends_with("bus/usb/devices")
+        && let Some(bus) = root.ancestors().nth(2)
+        && let Ok(entries) = fs::read_dir(bus.join("pci/devices"))
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            // UHCI, OHCI, EHCI, xHCI, USB4 and unspecified host. Exclude
+            // the USB device-controller class (programming interface fe).
+            if let Ok(class) = fs::read_to_string(path.join("class"))
+                && matches!(class.trim(), "0x0c0300" | "0x0c0310" | "0x0c0320" | "0x0c0330" | "0x0c0340" | "0x0c0380")
+                && let Ok(real) = path.canonicalize()
+            {
+                paths.insert(real.to_string_lossy().into_owned());
+            }
+        }
+    }
     paths
         .into_iter()
         .filter_map(|path| {
-            let pci_id = read_id(Path::new(path))?;
+            let pci_id = read_id(Path::new(&path))?;
             let (vendor, product) = names(&db, &pci_id);
             Some((
-                path.to_owned(),
+                path,
                 PciController {
                     pci_id,
                     vendor: vendor.map(str::to_owned),
