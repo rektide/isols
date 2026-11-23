@@ -18,7 +18,7 @@ use std::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "Trace selected periodic USB endpoints to the links that carry them")]
+#[command(version, about = "Trace selected USB endpoints and periodic demand to the links that carry them")]
 struct Cli {
     /// Presentation for stdout.
     #[arg(long, global = true, value_enum, default_value = "human")]
@@ -43,18 +43,21 @@ enum Format {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum TreeKind {
+enum TransferKind {
     /// Isochronous transfers.
     Iso,
     /// Interrupt transfers.
     Int,
+    /// Bulk transfers (no periodic reservation).
+    Bulk,
 }
 
-impl From<TreeKind> for Kind {
-    fn from(kind: TreeKind) -> Self {
+impl From<TransferKind> for Kind {
+    fn from(kind: TransferKind) -> Self {
         match kind {
-            TreeKind::Iso => Self::Isochronous,
-            TreeKind::Int => Self::Interrupt,
+            TransferKind::Iso => Self::Isochronous,
+            TransferKind::Int => Self::Interrupt,
+            TransferKind::Bulk => Self::Bulk,
         }
     }
 }
@@ -67,10 +70,14 @@ enum View {
     Tree {
         /// Show only routes for this transfer kind, keeping incomplete devices visible.
         #[arg(long, value_enum)]
-        only: Option<TreeKind>,
+        only: Option<TransferKind>,
     },
-    /// List selected periodic endpoints and active USB PCM formats.
-    Endpoints,
+    /// List selected ISO, interrupt and bulk endpoints, with optional PCM details.
+    Endpoints {
+        /// List endpoints of this kind only (omit PCM details).
+        #[arg(long, value_enum)]
+        only: Option<TransferKind>,
+    },
     /// Trace a device, optionally comparing a vacant port at the same device speed.
     Explain {
         path: String,
@@ -137,7 +144,7 @@ impl Cli {
             }
             return Ok(());
         }
-        let mut sample = self.sample(matches!(view, View::Endpoints | View::Explain { .. }))?;
+        let mut sample = self.sample(matches!(view, View::Endpoints { only: None } | View::Explain { .. }))?;
         for msg in &sample.usb.warnings {
             out.warning(msg)?;
         }
@@ -150,7 +157,7 @@ impl Cli {
                 }
                 tree::show(&mut out, &sample.usb, kind)?;
             }
-            View::Endpoints => report::endpoints(&mut out, &sample, None)?,
+            View::Endpoints { only } => report::endpoints(&mut out, &sample, None, only.map(Kind::from))?,
             View::Explain { path, if_moved_to } => report::explain(&mut out, &sample, path, if_moved_to.as_deref())?,
             _ => unreachable!(),
         }

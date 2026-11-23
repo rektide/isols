@@ -30,20 +30,27 @@ pub fn device(d: &Device) -> String {
     )
 }
 
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Isochronous => "ISO",
+        Kind::Interrupt => "INT",
+        Kind::Bulk => "BULK",
+    }
+}
+
 pub fn endpoint(ep: &Endpoint) -> String {
+    let capacity = match ep.kind {
+        Kind::Bulk => format!("{} B max packet; no periodic reservation", ep.packet_bytes),
+        _ => format!("up to {} B / {} µs", opt(ep.bytes), opt(ep.interval_us)),
+    };
     format!(
-        "cfg {} if {} alt {} ep {:02x} {} {}: up to {} B / {} µs",
+        "cfg {} if {} alt {} ep {:02x} {} {}: {capacity}",
         ep.configuration,
         ep.interface,
         ep.alternate,
         ep.address,
-        ep.direction(),
-        match ep.kind {
-            Kind::Isochronous => "ISO",
-            Kind::Interrupt => "INT",
-        },
-        opt(ep.bytes),
-        opt(ep.interval_us)
+        kind_label(ep.kind),
+        ep.direction()
     )
 }
 
@@ -69,8 +76,8 @@ struct Selected<'a> {
     endpoint: &'a Endpoint,
 }
 
-pub fn endpoints(out: &mut Output<'_>, s: &Sample, only: Option<&str>) -> io::Result<()> {
-    out.heading("Selected periodic endpoints · maximum payload per service interval")?;
+pub fn endpoints(out: &mut Output<'_>, s: &Sample, only: Option<&str>, kind: Option<Kind>) -> io::Result<()> {
+    out.heading("Selected endpoints · ISO/INT: bytes per interval · BULK: bytes per packet")?;
     let mut count = 0;
     for d in s
         .usb
@@ -78,7 +85,7 @@ pub fn endpoints(out: &mut Output<'_>, s: &Sample, only: Option<&str>) -> io::Re
         .values()
         .filter(|d| !d.path.starts_with("usb") && only.is_none_or(|p| p == d.path))
     {
-        for ep in &d.endpoints {
+        for ep in d.endpoints.iter().filter(|ep| kind.is_none_or(|k| k == ep.kind)) {
             out.row(
                 "endpoint",
                 Selected {
@@ -93,7 +100,7 @@ pub fn endpoints(out: &mut Output<'_>, s: &Sample, only: Option<&str>) -> io::Re
         }
     }
     if count == 0 {
-        out.heading("No selected periodic endpoints found.")?;
+        out.heading("No matching selected endpoints found.")?;
     }
     for stream in s.streams.iter().filter(|s| only.is_none_or(|p| p == s.path)) {
         out.row("pcm", stream, || pcm(stream))?;
@@ -138,13 +145,13 @@ fn link(out: &mut Output<'_>, l: &Link) -> io::Result<()> {
             literal(l.product.as_deref().unwrap_or("(unnamed)"))
         );
         if let Some(us) = row.estimated_us_per_ms {
-            write!(&mut text, "{us:.2} µs/ms ({:.2}% of link time", us / 10.).unwrap();
+            write!(&mut text, "periodic {us:.2} µs/ms ({:.2}% of link time", us / 10.).unwrap();
             if let Some(percent) = row.estimated_pct_of_periodic_allowance {
                 write!(&mut text, ", {percent:.2}% of periodic allowance").unwrap();
             }
             text.push(')');
         } else {
-            text.push_str("total reservation unknown");
+            text.push_str("total periodic reservation unknown");
         }
         write!(&mut text, " · modeled ISO {:.2}, INT {:.2} µs/ms", l.iso_modeled_us, l.int_modeled_us).unwrap();
         if l.contributors.iter().any(|c| c.basis == Basis::PayloadOnly) {
@@ -171,23 +178,35 @@ fn link(out: &mut Output<'_>, l: &Link) -> io::Result<()> {
             };
             write!(
                 &mut text,
-                "\n    {} if {} alt {} ep {:02x} {}: {} B / {} µs → {time}",
+                "\n    {} if {} alt {} ep {:02x} {} {}: {} B / {} µs → {time}",
                 c.device,
                 c.interface,
                 c.alternate,
                 c.address,
+                kind_label(c.kind),
                 c.direction,
                 opt(c.bytes),
                 opt(c.interval_us)
             )
             .unwrap();
         }
+        for ep in &l.bulk_endpoints {
+            write!(
+                &mut text,
+                "\n    {} if {} alt {} ep {:02x} BULK {}: {} B max packet",
+                ep.device, ep.interface, ep.alternate, ep.address, ep.direction, ep.packet_bytes
+            )
+            .unwrap();
+            if let Some(us) = ep.payload_us_per_max_packet {
+                write!(&mut text, " → {us:.2} µs/full packet (payload alone)").unwrap();
+            }
+        }
         text
     })
 }
 
 pub fn links(out: &mut Output<'_>, s: &Snapshot) -> io::Result<()> {
-    out.heading("Periodic demand by link · Linux USB 2 bus-time model · averages per 1 ms; peak/headroom unknown")?;
+    out.heading("Endpoints by link · ranked by periodic demand (Linux USB 2 model, per 1 ms; peak/headroom unknown)\nBULK times are per full packet; bulk has no recurring reservation.")?;
     let links = isols_budget::links(s);
     if links.is_empty() {
         out.heading("No physical USB links found.")?;
@@ -213,7 +232,7 @@ pub fn explain(out: &mut Output<'_>, s: &Sample, path: &str, to: Option<&str>) -
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     out.scenario = Some("current");
     out.row("device", device, || format!("Current: {}", self::device(device)))?;
-    endpoints(out, s, Some(path))?;
+    endpoints(out, s, Some(path), None)?;
     // Include the destination's current uplink as a baseline, and show what
     // remains on the original uplink once the device has left.
     let affected = |p: &str| on_route(p, path) || to.is_some_and(|dest| on_route(p, dest));
