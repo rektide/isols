@@ -189,11 +189,6 @@ fn parent_port(path: &str) -> Option<&str> {
 }
 
 pub fn show(out: &mut Output<'_>, usb: &Snapshot, links: &[Link], badges: Option<&Badges>, opt: Options) -> io::Result<()> {
-    if opt.only == Some(Kind::Bulk) {
-        out.heading("USB topology · BULK endpoint counts (utilization unknown)")?;
-    } else {
-        out.heading("USB topology · estimated % of link time · --breakdown shows modeled and payload-only time · BULK = endpoints")?;
-    }
     let groups = controllers(usb);
     if groups.is_empty() {
         return out.heading(if opt.only.is_some() {

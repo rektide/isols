@@ -423,7 +423,7 @@ fn bulk_only_reports_routed_endpoint_counts_and_filters_out_periodic_demand() {
     let all_badge = tt_badge(node(&tree, "2-1")).unwrap();
 
     let bulk_tree = sys.run(&["tree", "--only", "bulk"]);
-    assert!(bulk_tree.contains("BULK endpoint counts (utilization unknown)"), "{bulk_tree}");
+    assert!(bulk_tree.starts_with("Controller "), "{bulk_tree}");
     let hub = node(&bulk_tree, "2-1");
     assert_eq!(demand(hub), "BULK 2 in / 2 out");
     assert_eq!(tt_badge(hub), Some(all_badge));
