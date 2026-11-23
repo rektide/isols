@@ -2,7 +2,7 @@
 use serde_json::Value;
 use std::{
     fs,
-    os::unix::fs::symlink,
+    os::unix::{fs::symlink, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU32, Ordering},
@@ -33,6 +33,13 @@ fn device(dir: &Path, product: &str, speed: &str, ports: &str, interfaces: &str)
             ("bConfigurationValue", "1"),
             ("bNumInterfaces", interfaces),
         ],
+    );
+}
+
+fn endpoint(interface: &Path, address: &str, kind: &str, packet: &str, interval: &str) {
+    attrs(
+        &interface.join(format!("ep_{address}")),
+        &[("bEndpointAddress", address), ("bmAttributes", kind), ("wMaxPacketSize", packet), ("bInterval", interval)],
     );
 }
 
@@ -88,24 +95,45 @@ impl Sysfs {
                 ("bNumEndpoints", "01"),
             ],
         );
+        endpoint(&interface, "01", "09", packet, "01");
+    }
+
+    fn peripheral(&self, path: &str, product: &str, endpoints: &[(&str, &str, &str, &str)]) {
+        let index = self.0.join("devices");
+        device(&index.join(path), product, "12", "0", "1");
+        let interface = index.join(format!("{path}:1.0"));
         attrs(
-            &interface.join("ep_01"),
+            &interface,
             &[
-                ("bEndpointAddress", "01"),
-                ("bmAttributes", "09"),
-                ("wMaxPacketSize", packet),
-                ("bInterval", "01"),
+                ("bInterfaceNumber", "00"),
+                ("bAlternateSetting", "0"),
+                ("bNumEndpoints", &format!("{:02x}", endpoints.len())),
             ],
         );
+        for (address, kind, packet, interval) in endpoints {
+            endpoint(&interface, address, kind, packet, interval);
+        }
+    }
+
+    fn root_hub_status(&self, bus: &str) {
+        let index = self.0.join("devices");
+        attrs(&index.join(format!("usb{bus}")), &[("bNumInterfaces", "1")]);
+        let interface = index.join(format!("{bus}-0:1.0"));
+        attrs(
+            &interface,
+            &[("bInterfaceNumber", "00"), ("bAlternateSetting", "0"), ("bInterfaceClass", "09"), ("bNumEndpoints", "01")],
+        );
+        endpoint(&interface, "81", "03", "0002", "0c");
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_isols"));
+        cmd.arg("--sysfs").arg(self.0.join("devices"));
+        cmd
     }
 
     fn run(&self, args: &[&str]) -> String {
-        let output = Command::new(env!("CARGO_BIN_EXE_isols"))
-            .arg("--sysfs")
-            .arg(self.0.join("devices"))
-            .args(args)
-            .output()
-            .unwrap();
+        let output = self.command().args(args).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).unwrap()
     }
@@ -239,7 +267,7 @@ fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     let uplink = port_line("2-2");
     assert!(uplink.contains("TT per port"), "{uplink}");
     assert!(
-        uplink.contains("shared uplink · 0.86% payload-only lower bound · split timing unknown"),
+        uplink.contains("shared uplink · ISO 0.86% payload-only lower bound · split timing unknown"),
         "{uplink}"
     );
     assert!(port_line("2-2.2").contains("TT 2-2 port 2"));
@@ -263,4 +291,106 @@ fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     let independent = link("2-10")["iso_modeled_us"].as_f64().unwrap();
     assert!((450.0..470.0).contains(&independent));
     assert!(link("2-10")["translator"].is_null());
+}
+
+fn port<'a>(rows: &'a [Value], path: &str) -> &'a Value {
+    &rows.iter().find(|row| row["type"] == "port" && row["data"]["path"] == path).unwrap()["data"]
+}
+
+#[test]
+fn selecting_one_kind_recalculates_mixed_links_and_shared_tt_demand() {
+    let sys = Sysfs::new();
+    sys.root_hub("usb2", Some("pci/0000:02:00.0"), "480");
+    sys.root_hub("usb10", Some("pci/0000:02:00.0"), "12");
+    sys.root_hub_status("10");
+    sys.hub("2-2", "Single-TT hub", "480", "01");
+    sys.hub("2-2.1", "Full-speed hub", "12", "00");
+    sys.peripheral("2-2.1.1", "Mixed device", &[("01", "09", "0126", "01"), ("81", "03", "0020", "02")]);
+    sys.audio("2-2.2", "0060");
+    sys.peripheral("2-2.3", "Interrupt only", &[("81", "03", "0008", "01")]);
+    sys.peripheral("2-2.4", "Bulk only", &[("81", "02", "0040", "00")]);
+
+    let all = sys.rows(&["tree", "--format", "jsonl"]);
+    let bulk = &port(&all, "2-2.4")["link"];
+    assert_eq!(bulk["estimated_us_per_ms"].as_f64(), Some(0.0));
+    assert_eq!(bulk["contributors"], serde_json::json!([]));
+    let root = all.iter().find(|row| row["type"] == "root_hub" && row["data"]["path"] == "usb10").unwrap();
+    assert_eq!(root["data"]["device"]["endpoints"][0]["kind"], "interrupt");
+    let human = sys.run(&[]);
+    let mixed = human.lines().find(|line| line.contains("→ 2-2.1.1  ")).unwrap();
+    assert!(mixed.contains("ISO avg ") && mixed.contains(" | INT avg "), "{mixed}");
+    let bulk = human.lines().find(|line| line.contains("→ 2-2.4  ")).unwrap();
+    assert!(bulk.contains("no periodic endpoints"), "{bulk}");
+    let tt = human.lines().find(|line| line.contains("TT slow-side avg:")).unwrap();
+    assert!(tt.contains("shared ISO ") && tt.contains(" | INT "), "{tt}");
+
+    for (kind, other, label, other_path, path) in [
+        ("iso", "int", "isochronous", "2-2.3", "2-2.2"),
+        ("int", "iso", "interrupt", "2-2.2", "2-2.3"),
+    ] {
+        let selected = sys.rows(&["tree", "--only", kind, "--format", "jsonl"]);
+        let paths = selected
+            .iter()
+            .filter(|row| row["type"] == "port")
+            .map(|row| row["data"]["path"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, ["2-2", "2-2.1", "2-2.1.1", path]);
+        assert_eq!(selected[0]["data"]["root_hubs"], serde_json::json!(["usb2"]));
+        assert_eq!(selected[1]["data"]["controller"], selected[0]["data"]["id"]);
+
+        let mixed = port(&selected, "2-2.1.1");
+        let mixed_endpoints = mixed["device"]["endpoints"].as_array().unwrap();
+        assert_eq!(mixed_endpoints.len(), 1);
+        assert_eq!(mixed_endpoints[0]["kind"], label);
+        for (edge, basis) in [("2-2", "payload"), ("2-2.1", "modeled"), ("2-2.1.1", "modeled")] {
+            let link = &port(&selected, edge)["link"];
+            let field = format!("{kind}_{basis}_us");
+            assert!(link[&field].as_f64().unwrap() > 0.0);
+            assert_eq!(link[&field], port(&all, edge)["link"][&field]);
+            let other_field = format!("{other}_{basis}_us");
+            assert!(port(&all, edge)["link"][&other_field].as_f64().unwrap() > 0.0);
+            assert_eq!(link[&other_field].as_f64(), Some(0.0));
+            let contributors = link["contributors"].as_array().unwrap();
+            assert!(contributors.iter().all(|c| c["kind"] == label));
+        }
+
+        let translator = &port(&selected, "2-2")["link"]["tt"]["translators"][0];
+        let all_tt = &port(&all, "2-2")["link"]["tt"]["translators"][0];
+        assert_eq!(translator["devices"], serde_json::json!(["2-2.1.1", path]));
+        assert_eq!(translator[format!("{kind}_us")], all_tt[format!("{kind}_us")]);
+        assert_eq!(translator[format!("{other}_us")].as_f64(), Some(0.0));
+
+        let human = sys.run(&["tree", "--only", kind]);
+        assert!(human.contains("→ 2-2.1.1  ") && human.contains(&format!("→ {path}  ")), "{human}");
+        assert!(!human.contains(&format!("→ {other_path}  ")) && !human.contains("Bulk only"), "{human}");
+        let tt = human.lines().find(|line| line.contains("TT slow-side avg:")).unwrap();
+        assert!(tt.contains(&format!("shared {} ", kind.to_ascii_uppercase())), "{tt}");
+        assert!(!tt.contains(&other.to_ascii_uppercase()), "{tt}");
+        let alias = sys.command().arg0("isols-tree").args(["--only", kind]).output().unwrap();
+        assert!(alias.status.success(), "{}", String::from_utf8_lossy(&alias.stderr));
+        assert_eq!(alias.stdout, human.as_bytes());
+    }
+}
+
+#[test]
+fn filtering_preserves_missing_ancestors_and_unknown_periodic_demand() {
+    let sys = Sysfs::new();
+    sys.root_hub("usb9", Some("pci/0000:02:00.0"), "480");
+    sys.hub("9-1", "Single-TT hub", "480", "01");
+    sys.peripheral("9-1.2.3", "Unknown interval", &[("81", "03", "0008", "00")]);
+    device(&sys.0.join("devices/9-2"), "Unobserved interface", "12", "0", "1");
+
+    for (kind, count) in [("iso", 0), ("int", 1)] {
+        let rows = sys.rows(&["tree", "--only", kind, "--format", "jsonl"]);
+        let gap = port(&rows, "9-1.2");
+        assert!(gap["device"].is_null() && gap["link"].is_null());
+        assert_eq!(port(&rows, "9-1")["link"]["includes_incomplete"], true);
+        let unknown = &port(&rows, "9-1.2.3")["link"];
+        assert_eq!(unknown["int_unknown"], count);
+        assert_eq!(unknown["complete"], false);
+        assert!(unknown["estimated_us_per_ms"].is_null());
+        let missing = &port(&rows, "9-2")["link"];
+        assert!(missing["estimated_us_per_ms"].is_null());
+        assert!(rows.iter().any(|row| row["type"] == "warning"));
+    }
 }

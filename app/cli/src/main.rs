@@ -1,3 +1,4 @@
+mod filter;
 mod output;
 mod report;
 mod tree;
@@ -5,7 +6,7 @@ mod watch;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use isols_alsa::Stream;
-use isols_usb::Snapshot;
+use isols_usb::{Kind, Snapshot};
 use output::Output;
 use std::{
     env,
@@ -41,12 +42,33 @@ enum Format {
     Jsonl,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum TreeKind {
+    /// Isochronous transfers.
+    Iso,
+    /// Interrupt transfers.
+    Int,
+}
+
+impl From<TreeKind> for Kind {
+    fn from(kind: TreeKind) -> Self {
+        match kind {
+            TreeKind::Iso => Self::Isochronous,
+            TreeKind::Int => Self::Interrupt,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum View {
     /// Rank physical links by estimated periodic time.
     Links,
     /// Show per-link demand on the USB topology (default human view).
-    Tree,
+    Tree {
+        /// Show only routes for this transfer kind, keeping incomplete devices visible.
+        #[arg(long, value_enum)]
+        only: Option<TreeKind>,
+    },
     /// List selected periodic endpoints and active USB PCM formats.
     Endpoints,
     /// Trace a device, optionally comparing a vacant port at the same device speed.
@@ -93,7 +115,7 @@ impl Cli {
     fn run(&self) -> io::Result<()> {
         let mut stdout = io::BufWriter::new(io::stdout().lock());
         let view = self.command.as_ref().unwrap_or(match self.format {
-            Format::Human => &View::Tree,
+            Format::Human => &View::Tree { only: None },
             Format::Jsonl => &View::Links,
         });
         if let View::Completions { shell } = view {
@@ -115,13 +137,19 @@ impl Cli {
             }
             return Ok(());
         }
-        let sample = self.sample(matches!(view, View::Endpoints | View::Explain { .. }))?;
+        let mut sample = self.sample(matches!(view, View::Endpoints | View::Explain { .. }))?;
         for msg in &sample.usb.warnings {
             out.warning(msg)?;
         }
         match view {
             View::Links => report::links(&mut out, &sample.usb)?,
-            View::Tree => tree::show(&mut out, &sample.usb)?,
+            View::Tree { only } => {
+                let kind = only.map(Kind::from);
+                if let Some(kind) = kind {
+                    filter::by_kind(&mut sample.usb, kind);
+                }
+                tree::show(&mut out, &sample.usb, kind)?;
+            }
             View::Endpoints => report::endpoints(&mut out, &sample, None)?,
             View::Explain { path, if_moved_to } => report::explain(&mut out, &sample, path, if_moved_to.as_deref())?,
             _ => unreachable!(),
