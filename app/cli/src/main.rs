@@ -163,12 +163,17 @@ impl Cli {
             View::Links => report::links(&mut out, &sample.usb)?,
             View::Tree { only, count, breakdown } => {
                 let kind = only.map(Kind::from);
-                let mut links = isols_budget::links(&sample.usb);
-                let badges = (self.format == Format::Human).then(|| tree_tt::Badges::new(&sample.usb, &links));
-                if let Some(kind) = kind {
+                let human = (self.format == Format::Human).then(|| {
+                    let full = isols_budget::links(&sample.usb);
+                    (tree_tt::Badges::new(&sample.usb, &full), full)
+                });
+                let (badges, full) = human.unzip();
+                let links = if let Some(kind) = kind {
                     filter::by_kind(&mut sample.usb, kind);
-                    links = isols_budget::links(&sample.usb);
-                }
+                    isols_budget::links(&sample.usb)
+                } else {
+                    full.unwrap_or_else(|| isols_budget::links(&sample.usb))
+                };
                 tree::show(
                     &mut out,
                     &sample.usb,
