@@ -9,7 +9,7 @@ generated:
   at: 2026-11-22
 sources:
   - resource: "opencode://ses_dfaa75c07ffe7KmG3lMezeXSbV"
-    title: Native implementation, Linux acquisition, reusable crates and controller-grouped reports
+    title: Native implementation, Linux acquisition, controller topology and ISO/INT tree filters
   - resource: https://github.com/torvalds/linux/blob/4843f6873f7c4835e62f2c73ba0fd538e57a2f22/Documentation/ABI/stable/sysfs-bus-usb
     title: Linux USB sysfs ABI, including active configuration, speed and cached descriptors
   - resource: "opencode://ses_dfaeeaf10ffex5QPRKiT18ipfS"
@@ -28,6 +28,8 @@ Which USB link is short on scheduled time, and which devices are asking for it? 
 
 ```sh
 cargo run --release                             # human topology tree
+cargo run --release -- tree --only iso           # trace isochronous endpoints to their root ports
+cargo run --release -- tree --only int           # trace interrupt polling, including hub status
 cargo run --release -- links                     # rank links by average modeled commitment
 cargo run --release -- endpoints --format jsonl  # selected ceilings and active PCM formats
 cargo run --release -- explain 1-3 --if-moved-to 1-1.2
@@ -45,6 +47,14 @@ for view in tree explain watch; do ln -s isols "isols-$view"; done
 ```
 
 Use paths from **your** tree for `explain`. Each controller can own several logical root hubs, including separate USB 2 and SuperSpeed buses, and each root hub can have multiple ports. Controller grouping is useful for orientation; the time estimate belongs to a link, not the whole controller. Distinct ports can still face shared controller scheduling limits. Link estimates are averages of selected maximum demand. They do not measure actual traffic or establish admission headroom.
+
+### Reading ISO and INT in the tree
+
+`ISO` is **isochronous** demand, such as the audio packets on a USB DAC. `INT` is **interrupt** demand, such as a receiver's recurring mouse polls. Both compete for periodic time. In one snapshot the Keychron's five interrupt endpoints accounted for about **8.68% INT** on its own link, with no ISO endpoints. For the X-Fi, the same calculation gave **24.76% ISO** (audio and feedback) and **0.12% INT**. A **modeled** percentage estimates transaction time including overhead; a **payload-only lower bound** counts just the bytes at the link's speed. The TT slow-side figure describes the slow transactions serviced by that translator; the hub uplink has its own accounting.
+
+`isols tree --only iso` and `--only int` keep the matching endpoints and their ancestor ports and compute demand for the selected kind. A mixed device can appear in both views. A hub in the ISO tree may simply carry a child's ISO traffic.
+
+**What about storage?** A bulk-only card reader has no periodic demand even during a large file copy. The host schedules its bulk IN and OUT transfers using available capacity; they have no recurring reservation. USB interrupt and isochronous transfers are host-scheduled too. Endpoint types belong to the selected interface setting: changing throughput does not change those types, although selecting a different setting or re-enumerating as another device can change the endpoint set.
 
 Consider a USB audio output at `1-3`: its selected full-speed endpoint asks for up to **582 bytes every 1 ms**. Sending those bytes at 12 Mb/s takes 388 µs before overhead. Linux’s USB 2 timing model estimates **461 µs per 1,000 µs frame**, or **46% of that link’s time**, for the OUT transaction at maximum payload. Playing silence needn’t release any of that commitment. And the Bluetooth dongle at `1-1.4` contributes nothing to *that link*: its path goes through root port 1, not root port 3.
 
