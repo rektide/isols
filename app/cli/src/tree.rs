@@ -119,7 +119,7 @@ impl Demand {
                 items.push(format!("{} payload", percent(self.payload)));
             }
         } else if total > 0.0 {
-            items.push(format!("{}{}", percent(total), if self.payload > 0.0 { "*" } else { "" }));
+            items.push(percent(total));
         }
         if self.unknown {
             items.push("?".into());
@@ -192,7 +192,7 @@ pub fn show(out: &mut Output<'_>, usb: &Snapshot, links: &[Link], badges: Option
     if opt.only == Some(Kind::Bulk) {
         out.heading("USB topology · BULK endpoint counts (utilization unknown)")?;
     } else {
-        out.heading("USB topology · average % of link time · * includes payload-only time · BULK = endpoints")?;
+        out.heading("USB topology · estimated % of link time · --breakdown shows modeled and payload-only time · BULK = endpoints")?;
     }
     let groups = controllers(usb);
     if groups.is_empty() {

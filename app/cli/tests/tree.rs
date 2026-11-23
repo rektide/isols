@@ -295,7 +295,7 @@ fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     let uplink = port_line("2-2");
     let badge = tt_badge(uplink).unwrap();
     assert!(badge.contains("2 used / 12 total") && badge.contains("max 31.91% port 2"), "{badge}");
-    assert!(uplink.contains("uplink: ISO 0.86%* out"), "{uplink}");
+    assert!(uplink.contains("uplink: ISO 0.86% out"), "{uplink}");
     assert_eq!(tt_badge(port_line("2-2.2")), Some("port 2"));
     assert_eq!(tt_badge(port_line("2-2.2.1")), Some("port 2"));
     assert_eq!(tt_badge(port_line("2-2.2.2")), Some("port 2"));
@@ -337,7 +337,7 @@ fn filtered_multi_tt_badge_includes_hidden_ports_and_their_maximum() {
     assert_eq!(tt_badge(node(&selected, "2-2.11")), Some("port 11"));
     let hub = node(&selected, "2-2");
     assert_eq!(tt_badge(hub), Some(badge));
-    assert_eq!(demand(hub), "INT 0.01%* in");
+    assert_eq!(demand(hub), "INT 0.01% in");
 }
 
 fn port<'a>(rows: &'a [Value], path: &str) -> &'a Value {
@@ -382,13 +382,13 @@ fn link_models_bounds_and_unknowns_follow_their_endpoint_directions() {
     let uplink = node(&tree, "2-1");
     assert_eq!(
         demand(uplink),
-        "ISO 0.53%* in / 0.11%* out · INT 0.01%* in / (0.05%* + ?) out · BULK 1 in / 1 out"
+        "ISO 0.53% in / 0.11% out · INT 0.01% in / (0.05% + ?) out · BULK 1 in / 1 out"
     );
     assert!(tt_badge(uplink).unwrap().contains("max unknown"), "{uplink}");
     assert!(uplink.contains("[incomplete]"), "{uplink}");
 
     let counted = sys.run(&["tree", "--only", "iso", "--count"]);
-    assert_eq!(demand(node(&counted, "2-1")), "ISO 0.53%* 2 in / 0.11%* 1 out");
+    assert_eq!(demand(node(&counted, "2-1")), "ISO 0.53% 2 in / 0.11% 1 out");
 
     let breakdown = sys.run(&["tree", "--count", "--breakdown"]);
     assert_eq!(
