@@ -98,61 +98,85 @@ fn kind_label(kind: Kind) -> &'static str {
     match kind {
         Kind::Isochronous => "ISO",
         Kind::Interrupt => "INT",
+        Kind::Bulk => "BULK",
     }
 }
 
-fn kinds(only: Option<Kind>) -> impl Iterator<Item = Kind> {
-    [Kind::Isochronous, Kind::Interrupt]
-        .into_iter()
-        .filter(move |&kind| only.is_none_or(|selected| selected == kind))
-}
+const DIRECTIONS: [(u8, &str); 2] = [(0x80, "IN"), (0, "OUT")];
 
-fn link_kind_demand(link: &Link, links: &BTreeMap<&str, &Link>, kind: Kind, incomplete: bool) -> String {
-    let (modeled, payload, unknown) = match kind {
-        Kind::Isochronous => (link.iso_modeled_us, link.iso_payload_us, link.iso_unknown),
-        Kind::Interrupt => (link.int_modeled_us, link.int_payload_us, link.int_unknown),
-    };
+// Sum the backend's already attributed time, preserving its basis. The Link
+// subtotals themselves combine directions and stay unchanged for JSON.
+fn periodic_demand(link: &Link, links: &BTreeMap<&str, &Link>, kind: Kind, direction: u8, incomplete: bool) -> Option<String> {
     let high_speed = link.speed_mbps.is_some_and(is_high_speed);
-    let (mut has_modeled, mut has_payload, mut unknown_split) = (false, false, false);
-    for c in link.contributors.iter().filter(|c| c.kind == kind) {
+    let (mut modeled, mut payload) = (None, None);
+    let (mut unknown, mut unknown_split) = (false, false);
+    for c in link.contributors.iter().filter(|c| c.kind == kind && c.address & 0x80 == direction) {
         match c.basis {
-            Basis::Modeled => has_modeled = true,
-            Basis::PayloadOnly => has_payload = true,
+            Basis::Modeled => *modeled.get_or_insert(0.0) += c.us,
+            Basis::PayloadOnly => *payload.get_or_insert(0.0) += c.us,
             // Missing descriptors can make split timing unknown without
             // contributing even a payload lower bound.
-            Basis::Unknown => unknown_split |= high_speed && links.get(c.device.as_str()).is_some_and(|leaf| leaf.translator.is_some()),
+            Basis::Unknown => {
+                unknown = true;
+                unknown_split |= high_speed && links.get(c.device.as_str()).is_some_and(|leaf| leaf.translator.is_some());
+            }
         }
     }
+    if modeled.is_none() && payload.is_none() && !unknown {
+        return None;
+    }
     let mut parts = Vec::new();
-    if modeled > 0.0 || (has_modeled && !has_payload && unknown == 0 && !incomplete) {
+    if let Some(modeled) = modeled.filter(|&us| us > 0.0 || (payload.is_none() && !unknown && !incomplete)) {
         parts.push(format!("avg {} modeled", average(modeled)));
     }
-    if has_payload {
+    if let Some(payload) = payload {
         parts.push(format!("{} payload-only lower bound", average(payload)));
     }
-    if unknown != 0 || (incomplete && parts.is_empty()) {
+    if unknown || parts.is_empty() {
         parts.push(if parts.is_empty() { "average unknown" } else { "additional demand unknown" }.to_owned());
     }
-    if unknown_split || (high_speed && has_payload) {
+    if unknown_split || (high_speed && payload.is_some()) {
         parts.push("split timing unknown".to_owned());
-    } else if has_payload {
+    } else if payload.is_some() {
         parts.push("timing unknown".to_owned());
     }
-    if parts.is_empty() {
-        parts.push("none".to_owned());
+    Some(parts.join(" · "))
+}
+
+fn unknown_demand(only: Option<Kind>) -> String {
+    match only {
+        Some(Kind::Bulk) => "BULK endpoint count unknown".to_owned(),
+        Some(kind) => format!("{} average unknown", kind_label(kind)),
+        None => "endpoint demand unknown".to_owned(),
     }
-    format!("{} {}", kind_label(kind), parts.join(" · "))
 }
 
 fn link_demand(link: &Link, links: &BTreeMap<&str, &Link>, only: Option<Kind>, incomplete: bool) -> String {
     let shared_uplink = link.speed_mbps.is_some_and(is_high_speed) && (link.tt.is_some() || link.contributors.iter().any(|c| c.basis == Basis::PayloadOnly));
-    let mut text = if link.contributors.is_empty() && !incomplete {
-        only.map_or_else(|| "no periodic endpoints".to_owned(), |kind| format!("no {} endpoints", kind_label(kind)))
+    let mut parts = Vec::new();
+    for kind in [Kind::Isochronous, Kind::Interrupt, Kind::Bulk]
+        .into_iter()
+        .filter(|&kind| only.is_none_or(|selected| selected == kind))
+    {
+        for (direction, label) in DIRECTIONS {
+            let demand = match kind {
+                Kind::Bulk => {
+                    let count = link.bulk_endpoints.iter().filter(|ep| ep.address & 0x80 == direction).count();
+                    (count > 0).then(|| format!("{count} endpoint{}", if count == 1 { "" } else { "s" }))
+                }
+                _ => periodic_demand(link, links, kind, direction, incomplete),
+            };
+            if let Some(demand) = demand {
+                parts.push(format!("{} {label} {demand}", kind_label(kind)));
+            }
+        }
+    }
+    let mut text = if !parts.is_empty() {
+        parts.join(" | ")
+    } else if incomplete {
+        unknown_demand(only)
     } else {
-        kinds(only)
-            .map(|kind| link_kind_demand(link, links, kind, incomplete))
-            .collect::<Vec<_>>()
-            .join(" | ")
+        only.map_or_else(|| "no selected endpoints".to_owned(), |kind| format!("no {} endpoints", kind_label(kind)))
     };
     if shared_uplink {
         text.insert_str(0, "shared uplink · ");
@@ -173,28 +197,29 @@ fn link_demand(link: &Link, links: &BTreeMap<&str, &Link>, only: Option<Kind>, i
 }
 
 fn translator_demand(tt: &TtReport, only: Option<Kind>, incomplete: bool) -> Option<String> {
-    if tt.translators.is_empty() || tt.mode == HubTt::Unknown {
+    if only == Some(Kind::Bulk) || tt.translators.is_empty() || tt.mode == HubTt::Unknown {
         // Do not show an assumed single schedule when the active mode is unknown.
         return None;
     }
     let loads = tt.translators.iter().map(|translator| {
         let label = translator.port.map_or_else(|| "shared".to_owned(), |port| format!("port {port}"));
-        let demand = kinds(only)
-            .map(|kind| {
-                let (us, unknown) = match kind {
-                    Kind::Isochronous => (translator.iso_us, translator.iso_unknown),
-                    Kind::Interrupt => (translator.int_us, translator.int_unknown),
-                };
-                let demand = match (us > 0.0, unknown != 0) {
-                    (true, true) => format!("{} modeled + unknown", average(us)),
-                    (false, true) => "unknown".to_owned(),
-                    (false, false) if incomplete => "none modeled".to_owned(),
-                    (_, false) => format!("{} modeled", average(us)),
-                };
-                format!("{} {demand}", kind_label(kind))
-            })
-            .collect::<Vec<_>>()
-            .join(" | ");
+        let demand = [
+            (Kind::Isochronous, translator.iso_us, translator.iso_unknown),
+            (Kind::Interrupt, translator.int_us, translator.int_unknown),
+        ]
+        .into_iter()
+        .filter(|&(kind, _, _)| only.is_none_or(|selected| selected == kind))
+        .map(|(kind, us, unknown)| {
+            let demand = match (us > 0.0, unknown != 0) {
+                (true, true) => format!("{} modeled + unknown", average(us)),
+                (false, true) => "unknown".to_owned(),
+                (false, false) if incomplete => "none modeled".to_owned(),
+                (_, false) => format!("{} modeled", average(us)),
+            };
+            format!("{} {demand}", kind_label(kind))
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
         format!("{label} {demand}")
     });
     let caveat = if incomplete { " · incomplete demand" } else { "" };
@@ -206,10 +231,14 @@ fn translator_demand(tt: &TtReport, only: Option<Kind>, incomplete: bool) -> Opt
 
 /// `usb` is already projected to the selected kind when `only` is present.
 pub fn show(out: &mut Output<'_>, usb: &Snapshot, only: Option<Kind>) -> io::Result<()> {
-    let scope = only.map_or("periodic", kind_label);
-    out.heading(&format!(
-        "USB topology · selected {scope} demand (average % of link time; peak/headroom unknown)"
-    ))?;
+    match only {
+        Some(Kind::Bulk) => out.heading("USB topology · selected BULK endpoint counts (utilization unknown)"),
+        Some(kind) => out.heading(&format!(
+            "USB topology · selected {} demand (average % of link time; peak/headroom unknown)",
+            kind_label(kind)
+        )),
+        None => out.heading("USB topology · periodic averages (% of link time; peak/headroom unknown) and bulk endpoint counts"),
+    }?;
     let groups = controllers(usb);
     if groups.is_empty() {
         return match only {
@@ -279,15 +308,7 @@ pub fn show(out: &mut Output<'_>, usb: &Snapshot, only: Option<Kind>) -> io::Res
                     let indent = "  ".repeat(2 + chain.matches('.').count());
                     let label = row.device.map_or_else(|| format!("{path} [not observed]"), device);
                     let incomplete = gaps_below.contains(path) || link.is_none_or(|link| !link.complete || link.includes_incomplete);
-                    let demand = link.map_or_else(
-                        || {
-                            kinds(only)
-                                .map(|kind| format!("{} average unknown", kind_label(kind)))
-                                .collect::<Vec<_>>()
-                                .join(" | ")
-                        },
-                        |link| link_demand(link, &links, only, incomplete),
-                    );
+                    let demand = link.map_or_else(|| unknown_demand(only), |link| link_demand(link, &links, only, incomplete));
                     let mut line = format!("{indent}{role} {number} → {label} · {demand}");
                     if let Some(tt) = link.and_then(|link| translator_demand(link.tt.as_ref()?, only, incomplete)) {
                         line.push_str(&format!("\n{indent}  {tt}"));

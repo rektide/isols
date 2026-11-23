@@ -39,7 +39,12 @@ fn device(dir: &Path, product: &str, speed: &str, ports: &str, interfaces: &str)
 fn endpoint(interface: &Path, address: &str, kind: &str, packet: &str, interval: &str) {
     attrs(
         &interface.join(format!("ep_{address}")),
-        &[("bEndpointAddress", address), ("bmAttributes", kind), ("wMaxPacketSize", packet), ("bInterval", interval)],
+        &[
+            ("bEndpointAddress", address),
+            ("bmAttributes", kind),
+            ("wMaxPacketSize", packet),
+            ("bInterval", interval),
+        ],
     );
 }
 
@@ -121,7 +126,12 @@ impl Sysfs {
         let interface = index.join(format!("{bus}-0:1.0"));
         attrs(
             &interface,
-            &[("bInterfaceNumber", "00"), ("bAlternateSetting", "0"), ("bInterfaceClass", "09"), ("bNumEndpoints", "01")],
+            &[
+                ("bInterfaceNumber", "00"),
+                ("bAlternateSetting", "0"),
+                ("bInterfaceClass", "09"),
+                ("bNumEndpoints", "01"),
+            ],
         );
         endpoint(&interface, "81", "03", "0002", "0c");
     }
@@ -267,7 +277,7 @@ fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     let uplink = port_line("2-2");
     assert!(uplink.contains("TT per port"), "{uplink}");
     assert!(
-        uplink.contains("shared uplink · ISO 0.86% payload-only lower bound · split timing unknown"),
+        uplink.contains("shared uplink · ISO OUT 0.86% payload-only lower bound · split timing unknown"),
         "{uplink}"
     );
     assert!(port_line("2-2.2").contains("TT 2-2 port 2"));
@@ -297,6 +307,107 @@ fn port<'a>(rows: &'a [Value], path: &str) -> &'a Value {
     &rows.iter().find(|row| row["type"] == "port" && row["data"]["path"] == path).unwrap()["data"]
 }
 
+fn demand<'a>(tree: &'a str, path: &str) -> &'a str {
+    tree.lines()
+        .find(|line| line.contains(&format!("→ {path}  ")))
+        .unwrap()
+        .split_once(" · ")
+        .unwrap()
+        .1
+}
+
+#[test]
+fn link_models_bounds_and_unknowns_follow_their_endpoint_directions() {
+    let sys = Sysfs::new();
+    sys.root_hub("usb2", None, "480");
+    sys.hub("2-1", "Single-TT hub", "480", "01");
+    sys.peripheral(
+        "2-1.1",
+        "Mixed directions",
+        &[
+            ("81", "09", "0080", "01"),
+            ("01", "09", "0040", "01"),
+            ("82", "03", "0008", "02"),
+            ("02", "03", "0020", "01"),
+            ("83", "02", "0040", "00"),
+            ("03", "02", "0040", "00"),
+        ],
+    );
+    sys.peripheral("2-1.2", "Unknown OUT interval", &[("02", "03", "0008", "00")]);
+    sys.peripheral("2-1.3", "High-speed ISO", &[("81", "09", "0080", "04")]);
+    attrs(&sys.0.join("devices/2-1.3"), &[("speed", "480")]);
+
+    let tree = sys.run(&["tree"]);
+    assert_eq!(
+        demand(&tree, "2-1.1"),
+        "ISO IN avg 10.83% modeled | ISO OUT avg 5.74% modeled | INT IN avg 0.83% modeled | INT OUT avg 3.53% modeled | BULK IN 1 endpoint | BULK OUT 1 endpoint · TT 2-1 shared"
+    );
+    assert_eq!(demand(&tree, "2-1.2"), "INT OUT average unknown · incomplete demand · TT 2-1 shared");
+    assert_eq!(
+        demand(&tree, "2-1"),
+        concat!(
+            "shared uplink · ISO IN avg 0.31% modeled · 0.21% payload-only lower bound · split timing unknown",
+            " | ISO OUT 0.11% payload-only lower bound · split timing unknown",
+            " | INT IN 0.01% payload-only lower bound · split timing unknown",
+            " | INT OUT 0.05% payload-only lower bound · additional demand unknown · split timing unknown",
+            " | BULK IN 1 endpoint | BULK OUT 1 endpoint · incomplete demand",
+        )
+    );
+}
+
+#[test]
+fn bulk_only_reports_routed_endpoint_counts_and_filters_out_periodic_demand() {
+    let sys = Sysfs::new();
+    sys.root_hub("usb2", None, "480");
+    sys.hub("2-1", "Single-TT hub", "480", "01");
+    sys.hub("2-1.1", "Full-speed hub", "12", "00");
+    sys.peripheral(
+        "2-1.1.2",
+        "Bulk peripheral",
+        &[("81", "02", "0040", "00"), ("82", "02", "0040", "00"), ("01", "02", "0020", "00")],
+    );
+    sys.peripheral("2-1.1.3", "Bulk OUT peripheral", &[("01", "02", "0040", "00")]);
+    sys.audio("2-1.2", "0060");
+
+    let tree = sys.run(&["tree"]);
+    assert_eq!(demand(&tree, "2-1.1.2"), "BULK IN 2 endpoints | BULK OUT 1 endpoint · TT 2-1 shared");
+    assert_eq!(demand(&tree, "2-1.1.3"), "BULK OUT 1 endpoint · TT 2-1 shared");
+    assert_eq!(demand(&tree, "2-1.1"), "BULK IN 2 endpoints | BULK OUT 2 endpoints · TT 2-1 shared");
+
+    let tree = sys.run(&["tree", "--only", "bulk"]);
+    assert!(tree.contains("BULK endpoint counts (utilization unknown)"), "{tree}");
+    assert_eq!(demand(&tree, "2-1"), "BULK IN 2 endpoints | BULK OUT 2 endpoints");
+    assert!(
+        !tree.contains("→ 2-1.2  ") && !tree.contains("TT slow-side avg:") && !tree.contains('%'),
+        "{tree}"
+    );
+
+    let all = sys.rows(&["tree", "--format", "jsonl"]);
+    let selected = sys.rows(&["tree", "--only", "bulk", "--format", "jsonl"]);
+    let paths = selected
+        .iter()
+        .filter(|row| row["type"] == "port")
+        .map(|row| row["data"]["path"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(paths, ["2-1", "2-1.1", "2-1.1.2", "2-1.1.3"]);
+    for path in paths {
+        let link = &port(&selected, path)["link"];
+        assert_eq!(link["bulk_endpoints"], port(&all, path)["link"]["bulk_endpoints"]);
+        assert_eq!(link["contributors"], serde_json::json!([]));
+        assert!(link["tt"].is_null());
+    }
+    let endpoints = port(&selected, "2-1")["link"]["bulk_endpoints"].as_array().unwrap();
+    assert_eq!(endpoints.len(), 4);
+    assert!(
+        endpoints
+            .iter()
+            .any(|ep| ep["device"] == "2-1.1.2" && ep["address"] == 1 && ep["packet_bytes"] == 32)
+    );
+    let alias = sys.command().arg0("isols-tree").args(["--only", "bulk"]).output().unwrap();
+    assert!(alias.status.success(), "{}", String::from_utf8_lossy(&alias.stderr));
+    assert_eq!(alias.stdout, tree.as_bytes());
+}
+
 #[test]
 fn selecting_one_kind_recalculates_mixed_links_and_shared_tt_demand() {
     let sys = Sysfs::new();
@@ -318,16 +429,12 @@ fn selecting_one_kind_recalculates_mixed_links_and_shared_tt_demand() {
     assert_eq!(root["data"]["device"]["endpoints"][0]["kind"], "interrupt");
     let human = sys.run(&[]);
     let mixed = human.lines().find(|line| line.contains("→ 2-2.1.1  ")).unwrap();
-    assert!(mixed.contains("ISO avg ") && mixed.contains(" | INT avg "), "{mixed}");
-    let bulk = human.lines().find(|line| line.contains("→ 2-2.4  ")).unwrap();
-    assert!(bulk.contains("no periodic endpoints"), "{bulk}");
+    assert!(mixed.contains("ISO OUT avg ") && mixed.contains(" | INT IN avg "), "{mixed}");
+    assert_eq!(demand(&human, "2-2.4"), "BULK IN 1 endpoint · TT 2-2 shared");
     let tt = human.lines().find(|line| line.contains("TT slow-side avg:")).unwrap();
     assert!(tt.contains("shared ISO ") && tt.contains(" | INT "), "{tt}");
 
-    for (kind, other, label, other_path, path) in [
-        ("iso", "int", "isochronous", "2-2.3", "2-2.2"),
-        ("int", "iso", "interrupt", "2-2.2", "2-2.3"),
-    ] {
+    for (kind, other, label, other_path, path) in [("iso", "int", "isochronous", "2-2.3", "2-2.2"), ("int", "iso", "interrupt", "2-2.2", "2-2.3")] {
         let selected = sys.rows(&["tree", "--only", kind, "--format", "jsonl"]);
         let paths = selected
             .iter()
@@ -352,6 +459,7 @@ fn selecting_one_kind_recalculates_mixed_links_and_shared_tt_demand() {
             assert_eq!(link[&other_field].as_f64(), Some(0.0));
             let contributors = link["contributors"].as_array().unwrap();
             assert!(contributors.iter().all(|c| c["kind"] == label));
+            assert_eq!(link["bulk_endpoints"], serde_json::json!([]));
         }
 
         let translator = &port(&selected, "2-2")["link"]["tt"]["translators"][0];
@@ -363,6 +471,9 @@ fn selecting_one_kind_recalculates_mixed_links_and_shared_tt_demand() {
         let human = sys.run(&["tree", "--only", kind]);
         assert!(human.contains("→ 2-2.1.1  ") && human.contains(&format!("→ {path}  ")), "{human}");
         assert!(!human.contains(&format!("→ {other_path}  ")) && !human.contains("Bulk only"), "{human}");
+        let mixed = demand(&human, "2-2.1.1");
+        assert!(mixed.starts_with(if kind == "iso" { "ISO OUT avg " } else { "INT IN avg " }), "{mixed}");
+        assert!(!mixed.contains(" | "), "{mixed}");
         let tt = human.lines().find(|line| line.contains("TT slow-side avg:")).unwrap();
         assert!(tt.contains(&format!("shared {} ", kind.to_ascii_uppercase())), "{tt}");
         assert!(!tt.contains(&other.to_ascii_uppercase()), "{tt}");
@@ -380,7 +491,7 @@ fn filtering_preserves_missing_ancestors_and_unknown_periodic_demand() {
     sys.peripheral("9-1.2.3", "Unknown interval", &[("81", "03", "0008", "00")]);
     device(&sys.0.join("devices/9-2"), "Unobserved interface", "12", "0", "1");
 
-    for (kind, count) in [("iso", 0), ("int", 1)] {
+    for (kind, count) in [("iso", 0), ("int", 1), ("bulk", 0)] {
         let rows = sys.rows(&["tree", "--only", kind, "--format", "jsonl"]);
         let gap = port(&rows, "9-1.2");
         assert!(gap["device"].is_null() && gap["link"].is_null());
@@ -393,4 +504,10 @@ fn filtering_preserves_missing_ancestors_and_unknown_periodic_demand() {
         assert!(missing["estimated_us_per_ms"].is_null());
         assert!(rows.iter().any(|row| row["type"] == "warning"));
     }
+    let bulk = sys.run(&["tree", "--only", "bulk"]);
+    assert!(
+        bulk.lines().any(|line| line.ends_with("9-1.2 [not observed] · BULK endpoint count unknown")),
+        "{bulk}"
+    );
+    assert_eq!(demand(&bulk, "9-1"), "BULK endpoint count unknown · incomplete demand");
 }
