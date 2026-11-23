@@ -78,7 +78,7 @@ enum View {
         /// Separate modeled transaction time from payload-only bounds in the human tree.
         #[arg(long)]
         breakdown: bool,
-        /// Hide empty root hubs and controllers with no attached USB devices.
+        /// Hide vacant port numbers, empty root hubs, and controllers with no attached USB devices.
         #[arg(long)]
         hide_empty: bool,
     },

@@ -297,13 +297,15 @@ fn empty_root_and_rootless_pci_host_can_be_hidden_but_idle_device_stays() {
     };
     let all = run(&[]);
     assert!(
-        all.contains("usb2  5G  [empty]") && all.lines().any(|l| l.starts_with("Controller rootless  ") && l.ends_with("[no root hubs]")),
+        all.contains("usb2  5G  [empty ports: 1,2,")
+            && all.contains("usb1  480M  [empty ports: 2,3,")
+            && all.lines().any(|l| l.starts_with("Controller rootless  ") && l.ends_with("[no root hubs]")),
         "{all}"
     );
     assert!(!all.contains("gadget"));
     let attached = run(&["--hide-empty"]);
     assert!(
-        attached.contains("Idle peripheral") && !attached.contains("usb2") && !attached.contains("rootless"),
+        attached.contains("Idle peripheral") && !attached.contains("usb2") && !attached.contains("rootless") && !attached.contains("empty ports"),
         "{attached}"
     );
 }

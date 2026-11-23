@@ -42,6 +42,8 @@ struct Controller<'a> {
 
 #[derive(Serialize)]
 struct RootHub<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty_ports: Option<&'a [u8]>,
     empty: bool,
     path: &'a str,
     bus: Option<u32>,
@@ -51,6 +53,8 @@ struct RootHub<'a> {
 
 #[derive(Serialize)]
 struct Port<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    empty_ports: Option<&'a [u8]>,
     path: &'a str,
     root_hub: &'a str,
     parent: &'a str,
@@ -193,6 +197,29 @@ fn parent_port(path: &str) -> Option<&str> {
     path.rsplit_once('.').map(|(parent, _)| parent)
 }
 
+/// Use the observed paths (including missing ancestors inferred from descendants)
+/// so a gap during hotplug never makes an occupied port look vacant.
+fn empty_ports(hub: Option<&Device>, prefix: &str, observed: &BTreeSet<&str>, opt: Options) -> Option<Vec<u8>> {
+    if opt.hide_empty || opt.only.is_some() {
+        return None;
+    }
+    let n = hub?.max_ports.filter(|n| *n > 0)?;
+    Some((1..=n).filter(|p| !observed.contains(format!("{prefix}{p}").as_str())).collect())
+}
+
+fn empty_label(ports: Option<&[u8]>) -> String {
+    match ports {
+        Some([first, rest @ ..]) => {
+            let mut numbers = first.to_string();
+            for p in rest {
+                numbers.push_str(&format!(",{p}"));
+            }
+            format!("  [empty ports: {numbers}]")
+        }
+        _ => String::new(),
+    }
+}
+
 pub fn show(
     out: &mut Output<'_>,
     usb: &Snapshot,
@@ -268,9 +295,11 @@ pub fn show(
         for (i, (bus, nodes)) in group.buses.into_iter().enumerate() {
             let last_bus = i + 1 == nbus;
             let root = format!("usb{bus}");
+            let vacant = empty_ports(nodes.root, &format!("{bus}-"), &nodes.ports, opt);
             out.row(
                 "root_hub",
                 RootHub {
+                    empty_ports: vacant.as_deref(),
                     empty: nodes.ports.is_empty(),
                     path: &root,
                     bus: bus.parse().ok(),
@@ -279,14 +308,15 @@ pub fn show(
                 },
                 || {
                     format!(
-                        "{}{root}  {}{}",
+                        "{}{root}  {}{}{}",
                         branch(last_bus),
                         nodes.root.map_or_else(|| "[not observed]".into(), speed),
-                        if nodes.ports.is_empty() { "  [empty]" } else { "" }
+                        if nodes.ports.is_empty() && vacant.is_none() { "  [empty]" } else { "" },
+                        empty_label(vacant.as_deref())
                     )
                 },
             )?;
-            let mut ports: Vec<_> = nodes.ports.into_iter().collect();
+            let mut ports: Vec<_> = nodes.ports.iter().copied().collect();
             ports.sort_by_cached_key(|p| p.split(['-', '.']).map(|n| n.parse::<u32>().ok()).collect::<Vec<_>>());
             let mut last_child = BTreeMap::new();
             let mut gaps_below = BTreeSet::new();
@@ -307,8 +337,10 @@ pub fn show(
                 let last = last_child[par] == path;
                 ancestors.truncate(path.matches('.').count());
                 let device = usb.devices.get(path);
+                let vacant = empty_ports(device, &format!("{path}."), &nodes.ports, opt);
                 let link = links.get(path).copied();
                 let port = Port {
+                    empty_ports: vacant.as_deref(),
                     path,
                     root_hub: &root,
                     parent: par,
@@ -332,6 +364,7 @@ pub fn show(
                         line.push_str("  ");
                         line.push_str(tag);
                     }
+                    line.push_str(&empty_label(vacant.as_deref()));
                     if let Some(l) = link {
                         let demand = link_demand(l, opt);
                         if !demand.is_empty() {
