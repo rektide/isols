@@ -40,7 +40,7 @@ fn kind_label(kind: Kind) -> &'static str {
 
 pub fn endpoint(ep: &Endpoint) -> String {
     let capacity = match ep.kind {
-        Kind::Bulk => format!("{} B max packet; no periodic reservation", ep.packet_bytes),
+        Kind::Bulk => format!("{} B max packet; no periodic reservation", opt(ep.max_packet_bytes())),
         _ => format!("up to {} B / {} µs", opt(ep.bytes), opt(ep.interval_us)),
     };
     format!(
@@ -194,7 +194,12 @@ fn link(out: &mut Output<'_>, l: &Link) -> io::Result<()> {
             write!(
                 &mut text,
                 "\n    {} if {} alt {} ep {:02x} BULK {}: {} B max packet",
-                ep.device, ep.interface, ep.alternate, ep.address, ep.direction, ep.packet_bytes
+                ep.device,
+                ep.interface,
+                ep.alternate,
+                ep.address,
+                ep.direction,
+                opt(ep.packet_bytes)
             )
             .unwrap();
             if let Some(us) = ep.payload_us_per_max_packet {

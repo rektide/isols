@@ -336,6 +336,13 @@ fn link_models_bounds_and_unknowns_follow_their_endpoint_directions() {
     sys.peripheral("2-1.2", "Unknown OUT interval", &[("02", "03", "0008", "00")]);
     sys.peripheral("2-1.3", "High-speed ISO", &[("81", "09", "0080", "04")]);
     attrs(&sys.0.join("devices/2-1.3"), &[("speed", "480")]);
+    // Linux masks high-bandwidth transaction bits in ep_*/wMaxPacketSize;
+    // supply the selected binary descriptor to establish one transaction.
+    fs::write(
+        sys.0.join("devices/2-1.3/descriptors"),
+        [9, 2, 25, 0, 1, 1, 0, 128, 0, 9, 4, 0, 0, 1, 1, 0, 0, 0, 7, 5, 0x81, 9, 128, 0, 4],
+    )
+    .unwrap();
 
     let tree = sys.run(&["tree"]);
     assert_eq!(
