@@ -2,6 +2,7 @@ mod filter;
 mod output;
 mod report;
 mod tree;
+mod tree_tt;
 mod watch;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -71,6 +72,12 @@ enum View {
         /// Show only routes for this transfer kind, keeping incomplete devices visible.
         #[arg(long, value_enum)]
         only: Option<TransferKind>,
+        /// Include endpoint counts beside each human-readable periodic percentage.
+        #[arg(long)]
+        count: bool,
+        /// Separate modeled transaction time from payload-only bounds in the human tree.
+        #[arg(long)]
+        breakdown: bool,
     },
     /// List selected ISO, interrupt and bulk endpoints, with optional PCM details.
     Endpoints {
@@ -122,7 +129,11 @@ impl Cli {
     fn run(&self) -> io::Result<()> {
         let mut stdout = io::BufWriter::new(io::stdout().lock());
         let view = self.command.as_ref().unwrap_or(match self.format {
-            Format::Human => &View::Tree { only: None },
+            Format::Human => &View::Tree {
+                only: None,
+                count: false,
+                breakdown: false,
+            },
             Format::Jsonl => &View::Links,
         });
         if let View::Completions { shell } = view {
@@ -150,12 +161,25 @@ impl Cli {
         }
         match view {
             View::Links => report::links(&mut out, &sample.usb)?,
-            View::Tree { only } => {
+            View::Tree { only, count, breakdown } => {
                 let kind = only.map(Kind::from);
+                let mut links = isols_budget::links(&sample.usb);
+                let badges = (self.format == Format::Human).then(|| tree_tt::Badges::new(&sample.usb, &links));
                 if let Some(kind) = kind {
                     filter::by_kind(&mut sample.usb, kind);
+                    links = isols_budget::links(&sample.usb);
                 }
-                tree::show(&mut out, &sample.usb, kind)?;
+                tree::show(
+                    &mut out,
+                    &sample.usb,
+                    &links,
+                    badges.as_ref(),
+                    tree::Options {
+                        only: kind,
+                        count: *count,
+                        breakdown: *breakdown,
+                    },
+                )?;
             }
             View::Endpoints { only } => report::endpoints(&mut out, &sample, None, only.map(Kind::from))?,
             View::Explain { path, if_moved_to } => report::explain(&mut out, &sample, path, if_moved_to.as_deref())?,

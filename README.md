@@ -9,7 +9,7 @@ generated:
   at: 2026-11-22
 sources:
   - resource: "opencode://ses_dfaa75c07ffe7KmG3lMezeXSbV"
-    title: Native implementation, Linux acquisition, directional endpoint views and bulk packet bounds
+    title: Native implementation, Linux acquisition, compact directional tree and translator occupancy
   - resource: https://github.com/torvalds/linux/blob/4843f6873f7c4835e62f2c73ba0fd538e57a2f22/Documentation/ABI/stable/sysfs-bus-usb
     title: Linux USB sysfs ABI, including active configuration, speed and cached descriptors
   - resource: "opencode://ses_dfaeeaf10ffex5QPRKiT18ipfS"
@@ -30,6 +30,8 @@ Which USB link is short on scheduled time, and which devices are asking for it? 
 cargo run --release                             # human topology tree
 cargo run --release -- tree --only iso           # trace isochronous endpoints to their root ports
 cargo run --release -- tree --only int           # trace interrupt polling, including hub status
+cargo run --release -- tree --count              # include selected endpoint counts per direction
+cargo run --release -- tree --breakdown          # split modeled vs payload-only time
 cargo run --release -- tree --only bulk          # trace bulk endpoints, including card readers
 cargo run --release -- endpoints --only bulk     # address, direction and maximum packet size
 cargo run --release -- links                     # rank links by average modeled commitment
@@ -51,6 +53,16 @@ for view in tree explain watch; do ln -s isols "isols-$view"; done
 Use paths from **your** tree for `explain`. Each controller can own several logical root hubs, including separate USB 2 and SuperSpeed buses, and each root hub can have multiple ports. Controller grouping is useful for orientation; the time estimate belongs to a link, not the whole controller. Distinct ports can still face shared controller scheduling limits. Link estimates are averages of selected maximum demand. They do not measure actual traffic or establish admission headroom.
 
 ### Reading endpoint types and directions in the tree
+
+A hub row describes two things: its own translators in brackets, and the link to its parent after `uplink:`. For example, a high-speed hub on `3-3` can forward X-Fi traffic without using any of its own translators when the X-Fi is plugged into a second hub on `3-3.4`:
+
+```text
+├─ 3-3  USB 2.0 Hub [MTT]  480M  [TT 0 used / 4 total]  uplink: ISO 0.01%* in / 0.49%* out · INT <0.01%* in · BULK 1 in / 1 out
+│  └─ 3-3.4  USB2.0 Hub  480M  [TT 1 used / 5 total · max 24.88% port 1]  uplink: ISO 0.01%* in / 0.49%* out · INT <0.01%* in · BULK 1 in / 1 out
+│     ├─ 3-3.4.1  SB X-Fi Surround 5.1 Pro  12M  [TT port 1]  ISO 1.09% in / 23.68% out · INT 0.12% in
+```
+
+`TT used / total` counts independent translators serving attached slow devices, not occupied sockets. `max` is the busiest translator's **average** slow-side periodic time, including devices that share it. The badge describes the full topology even when `--only` filters the demand columns. Known-zero directions are omitted; `?` indicates unknown demand. A `*` means part or all of the percentage is a payload-only lower bound: `--breakdown` separates that part from modeled transaction time before rounding. With `--count`, `INT 8.68% 5 in` means five selected interrupt IN endpoints together account for 8.68% on that link. BULK values are always counts.
 
 `ISO` is **isochronous** demand, such as the audio packets on a USB DAC. `INT` is **interrupt** demand, such as a receiver's recurring mouse polls. Both compete for periodic time. In one snapshot the Keychron's five interrupt endpoints accounted for about **8.68% INT** on its own link, with no ISO endpoints. For the X-Fi, the same calculation gave **24.76% ISO** (audio and feedback) and **0.12% INT**. A **modeled** percentage estimates transaction time including overhead; a **payload-only lower bound** counts just the bytes at the link's speed. The TT slow-side figure describes the slow transactions serviced by that translator; the hub uplink has its own accounting.
 
