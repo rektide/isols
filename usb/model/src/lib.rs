@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 pub struct Snapshot {
     /// Linux topology identifiers (e.g. `usb1`, `1-3`, `1-1.4`), not USB addresses.
     pub devices: BTreeMap<String, Device>,
+    /// Logical port paths paired by the kernel, including vacant ports. Both directions are recorded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub port_peers: BTreeMap<String, String>,
     pub warnings: Vec<String>,
 }
 

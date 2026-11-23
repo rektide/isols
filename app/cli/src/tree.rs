@@ -38,6 +38,8 @@ struct Controller<'a> {
     vendor: Option<&'a str>,
     product: Option<&'a str>,
     root_hubs: Vec<String>,
+    #[serde(skip_serializing_if = "<[(&str, &str)]>::is_empty")]
+    port_pairs: &'a [(&'a str, &'a str)],
 }
 
 #[derive(Serialize)]
@@ -197,6 +199,30 @@ fn parent_port(path: &str) -> Option<&str> {
     path.rsplit_once('.').map(|(parent, _)| parent)
 }
 
+fn path_key(path: &str) -> Vec<Option<u32>> {
+    path.split(['-', '.']).map(|n| n.parse().ok()).collect()
+}
+
+fn port_pairs<'a>(usb: &'a Snapshot, group: &Group<'_>, opt: Options) -> Vec<(&'a str, &'a str)> {
+    let visible = |path: &str| {
+        group.buses.iter().any(|(bus, nodes)| {
+            if opt.hide_empty || opt.only.is_some() {
+                nodes.ports.contains(path)
+            } else {
+                path.split_once('-').is_some_and(|(b, _)| b == *bus)
+            }
+        })
+    };
+    let mut pairs: Vec<_> = usb
+        .port_peers
+        .iter()
+        .filter(|(a, b)| path_key(a) < path_key(b) && (visible(a) || visible(b)))
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    pairs.sort_by_cached_key(|(a, _)| path_key(a));
+    pairs
+}
+
 /// Use the observed paths (including missing ancestors inferred from descendants)
 /// so a gap during hotplug never makes an occupied port look vacant.
 fn empty_ports(hub: Option<&Device>, prefix: &str, observed: &BTreeSet<&str>, opt: Options) -> Option<Vec<u8>> {
@@ -253,6 +279,7 @@ pub fn show(
     }
     let links: BTreeMap<_, _> = links.iter().map(|l| (l.path.as_str(), l)).collect();
     for group in groups {
+        let pairs = port_pairs(usb, &group, opt);
         let name = group.id.and_then(|id| Path::new(id).file_name()?.to_str());
         let root_hubs = group.buses.iter().map(|(bus, _)| format!("usb{bus}")).collect();
         let info = group.id.and_then(|id| pci.get(id));
@@ -268,6 +295,7 @@ pub fn show(
                 vendor,
                 product,
                 root_hubs,
+                port_pairs: &pairs,
             },
             || {
                 let mut line = format!("Controller {}", literal(name.unwrap_or("unknown")));
@@ -287,6 +315,10 @@ pub fn show(
                 }
                 if group.buses.is_empty() {
                     line.push_str("  [no root hubs]");
+                }
+                if !pairs.is_empty() {
+                    line.push_str("\n   Port pairs (kernel): ");
+                    line.push_str(&pairs.iter().map(|(a, b)| format!("{a} ↔ {b}")).collect::<Vec<_>>().join(" · "));
                 }
                 line
             },
@@ -317,7 +349,7 @@ pub fn show(
                 },
             )?;
             let mut ports: Vec<_> = nodes.ports.iter().copied().collect();
-            ports.sort_by_cached_key(|p| p.split(['-', '.']).map(|n| n.parse::<u32>().ok()).collect::<Vec<_>>());
+            ports.sort_by_cached_key(|p| path_key(p));
             let mut last_child = BTreeMap::new();
             let mut gaps_below = BTreeSet::new();
             for &path in &ports {

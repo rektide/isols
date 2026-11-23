@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-22
 sources:
+  - resource: "opencode://ses_df84e141bffejswl01jphpsuEb"
+    title: Kernel-reported USB companion port pairs in the topology tree
   - resource: "opencode://ses_dfaa75c07ffe7KmG3lMezeXSbV"
     title: Native implementation, Linux acquisition, compact directional tree and translator occupancy
   - resource: https://github.com/torvalds/linux/blob/4843f6873f7c4835e62f2c73ba0fd538e57a2f22/Documentation/ABI/stable/sysfs-bus-usb
@@ -53,6 +55,8 @@ for view in tree explain watch; do ln -s isols "isols-$view"; done
 Use paths from **your** tree for `explain`. Each controller can own several logical root hubs, including separate USB 2 and SuperSpeed buses, and each root hub can have multiple ports. Controller grouping is useful for orientation; the time estimate belongs to a link, not the whole controller. Distinct ports can still face shared controller scheduling limits. Link estimates are averages of selected maximum demand. They do not measure actual traffic or establish admission headroom.
 
 ### Reading endpoint types and directions in the tree
+
+Look just below the controller name for `Port pairs (kernel): 1-5 ↔ 2-1`. This means Linux pairs USB 2 path `1-5` with SuperSpeed path `2-1` on that controller. The numbers can differ. The tree uses the port objects’ reciprocal `peer` links in sysfs, including those on external hubs when available. An unlisted port has no observed pairing; to identify a particular case socket, plug a device into it and see which path appears.
 
 The tree lists vacant logical port numbers on each hub and root (`[empty ports: 2,4]`) and shows PCI USB host controllers with `[no root hubs]`. On hub `3-3.4`, empty port 2 means path `3-3.4.2` has no enumerated device. Logical ports don't necessarily map one-to-one to accessible sockets; USB 2 and SuperSpeed ports can share a connector. `isols tree --hide-empty` hides these lists and empty roots/controllers. `--only` shows matching routes without treating filtered devices as vacant. Controller lines use local PCI product names when available, falling back to numeric IDs.
 

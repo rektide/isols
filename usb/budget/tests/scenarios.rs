@@ -48,7 +48,7 @@ fn root_hub(bus: u8, ports: u8, speed: f64, controller: &str) -> Device {
 fn snapshot(devices: Vec<Device>) -> Snapshot {
     Snapshot {
         devices: devices.into_iter().map(|d| (d.path.clone(), d)).collect(),
-        warnings: Vec::new(),
+        ..Snapshot::default()
     }
 }
 

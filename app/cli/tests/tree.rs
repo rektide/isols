@@ -331,6 +331,38 @@ fn explicit_tree_jsonl_has_routes_and_default_jsonl_still_reports_links() {
 }
 
 #[test]
+fn port_pairs_use_reported_peers_even_with_different_numbers_or_no_device() {
+    let sys = Sysfs::topology();
+    sys.root_hub_status("2");
+    sys.root_hub_status("10");
+    sys.hub("10-1", "SuperSpeed hub", "5000", "03");
+    let index = sys.0.join("devices");
+    for (a, b, reciprocal) in [
+        ("2-0:1.0/usb2-port2", "10-0:1.0/usb10-port1", true),
+        ("2-2:1.0/2-2-port7", "10-1:1.0/10-1-port4", true),
+        ("2-0:1.0/usb2-port8", "10-0:1.0/usb10-port8", false),
+    ] {
+        let (a, b) = (index.join(a), index.join(b));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        symlink(&b, a.join("peer")).unwrap();
+        if reciprocal {
+            symlink(&a, b.join("peer")).unwrap();
+        }
+    }
+    let tree = sys.run(&["tree"]);
+    assert!(tree.contains("Port pairs (kernel): 2-2 ↔ 10-1 · 2-2.7 ↔ 10-1.4\n"), "{tree}");
+    let rows = sys.rows(&["tree", "--format", "jsonl"]);
+    let pairs = |rows: Vec<Value>| rows.into_iter().find(|r| r["type"] == "controller").unwrap()["data"]["port_pairs"].clone();
+    assert_eq!(pairs(rows), serde_json::json!([["2-2", "10-1"], ["2-2.7", "10-1.4"]]));
+    for args in [vec!["--hide-empty"], vec!["--only", "iso"]] {
+        let mut cmd = vec!["tree", "--format", "jsonl"];
+        cmd.extend(args);
+        assert_eq!(pairs(sys.rows(&cmd)), serde_json::json!([["2-2", "10-1"]]));
+    }
+}
+
+#[test]
 fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     let sys = Sysfs::topology();
     let tree = sys.run(&[]);

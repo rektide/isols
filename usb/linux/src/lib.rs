@@ -33,6 +33,31 @@ fn interface_name(s: &str) -> Option<(String, u8, u8)> {
     };
     Some((owner, config.parse().ok()?, iface.parse().ok()?))
 }
+
+/// Port objects use `usb1-port5` on a root and `1-5.2-port3` on an external hub.
+fn port_path(name: &str) -> Option<String> {
+    let (hub, port) = name.rsplit_once("-port")?;
+    if !device_name(hub) || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u8>().ok()? == 0 {
+        return None;
+    }
+    Some(match hub.strip_prefix("usb") {
+        Some(bus) => format!("{bus}-{port}"),
+        None => format!("{hub}.{port}"),
+    })
+}
+
+fn port_peer(entry: &fs::DirEntry, owner: &str) -> Option<(String, String)> {
+    let name = entry.file_name();
+    let name = name.to_str()?;
+    let (hub, _) = name.rsplit_once("-port")?;
+    if hub != owner {
+        return None;
+    }
+    let path = port_path(name)?;
+    let target = fs::canonicalize(entry.path().join("peer")).ok()?;
+    let peer = port_path(target.file_name()?.to_str()?)?;
+    (path != peer).then_some((path, peer))
+}
 fn incomplete(device: &mut Device, warnings: &mut Vec<String>, message: impl AsRef<str>) {
     device.complete = false;
     warnings.push(format!("{}: {}", device.path, message.as_ref()));
@@ -150,6 +175,7 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
         })
         .collect();
     let mut devices = BTreeMap::new();
+    let mut observed_peers = BTreeMap::new();
     let mut warnings = Vec::new();
     for name in &names {
         let p = root.join(name);
@@ -215,7 +241,11 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
             for e in entries {
                 match e {
                     Ok(e) if e.file_name().to_string_lossy().starts_with("ep_") => eps.push(e.path()),
-                    Ok(_) => (),
+                    Ok(e) => {
+                        if let Some((port, peer)) = port_peer(&e, name) {
+                            observed_peers.insert(port, peer);
+                        }
+                    }
                     Err(_) => failed = true,
                 }
             }
@@ -307,7 +337,13 @@ pub fn scan(root: &Path) -> io::Result<Snapshot> {
         finish_device(&mut d, &mut warnings, &p, state);
         devices.insert(name.clone(), d);
     }
-    Ok(Snapshot { devices, warnings })
+    // A disappearing hub can leave one direction missing during enumeration.
+    let port_peers = observed_peers
+        .iter()
+        .filter(|(a, b)| observed_peers.get(*b) == Some(*a))
+        .map(|(a, b)| (a.clone(), b.clone()))
+        .collect();
+    Ok(Snapshot { devices, port_peers, warnings })
 }
 
 fn interval_us(speed: f64, kind: &Kind, interval: u8) -> Option<u32> {
