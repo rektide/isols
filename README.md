@@ -123,10 +123,10 @@ This gives `watch` a concrete test: switching the FiiO from 48 to 96 kHz at 24-b
 
 | Command | Question it answers |
 | --- | --- |
-| `isols links` | Which links carry the most periodic time? Show µs, interval, and % of link time; identify the model used. |
+| `isols links` | Which endpoints cross each link? Links are ranked by periodic demand; bulk entries show a payload-only bound per full packet. |
 | `isols tree` | Which controllers, root hubs, ports, and translators carry the traffic? |
 | `isols explain PATH --if-moved-to PORT` | For the same endpoint setting, which links and translators would gain or lose that demand? Label predictions and unknowns. |
-| `isols endpoints` | Which interface, alternate setting, endpoint address, and direction account for the bytes per interval? |
+| `isols endpoints` | Which interface, alternate setting, endpoint address, and direction account for each periodic commitment or bulk maximum packet size? |
 | `isols watch` | What changed when a stream started, a headset switched modes, or a device disappeared? |
 
 ### Linux acquisition and library use
@@ -151,10 +151,10 @@ for link in isols_budget::links(&prediction) {
 }
 ```
 
-`--format jsonl` emits one JSON object per line: `schema` (currently `1`), `type`, and `data`. The default JSONL view is ranked links; `tree --format jsonl` emits controller, root-hub and port records. `explain` adds `scenario`; `watch` adds a one-based `sample` index and reports before/after values on changes. Warnings are records too. A link's `estimated_us_per_ms` is `null` unless all its demand is modeled. ISO/interrupt subtotals and each contributor's `basis` distinguish modeled time, payload-only bounds, and unaccounted demand. For example:
+`--format jsonl` emits one JSON object per line: `schema` (currently `1`), `type`, and `data`. The default JSONL view is ranked links; `tree --format jsonl` emits controller, root-hub and port records. `explain` adds `scenario`; `watch` adds a one-based `sample` index and reports before/after values on changes. Warnings are records too. A link's `estimated_us_per_ms` is `null` unless all its periodic demand is modeled. ISO/interrupt subtotals and each contributor's `basis` distinguish modeled time, payload-only bounds, and unaccounted demand. For bulk endpoints, `packet_bytes` is the descriptor's maximum packet size and `interval_us` is `null`. For example:
 
 ```sh
-isols endpoints --format jsonl | jq -c 'select(.type == "endpoint") | .data | {path, direction, bytes, interval_us}'
+isols endpoints --format jsonl | jq -c 'select(.type == "endpoint") | .data | {path, kind, direction, bytes, interval_us, packet_bytes}'
 ```
 
 Tune polling with `watch --interval-ms N`; `--count N` bounds the number of scans. `--no-audio` skips procfs enrichment; `--sysfs DIR` and `--asound DIR` select other roots. `watch` can miss short-lived states between polls. This version does not sample traffic via usbmon or inspect rejected settings or controller placement.
