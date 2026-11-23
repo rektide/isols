@@ -126,6 +126,35 @@ fn move_is_hypothetical_and_requires_a_vacant_port() {
 }
 
 #[test]
+fn bulk_packet_cost_and_periodic_demand_use_different_units() {
+    let bus = Bus::new();
+    let periodic_before = bus.rows(&["links"]);
+    bus.attrs("1-1:1.0", &[("bNumEndpoints", "01")]);
+    bus.attrs(
+        "1-1:1.0/ep_82",
+        &[
+            ("bEndpointAddress", "82"),
+            ("bmAttributes", "02"),
+            ("bInterval", "00"),
+            ("wMaxPacketSize", "0200"),
+        ],
+    );
+    let bulk = bus.rows(&["endpoints", "--only", "bulk"]);
+    assert_eq!(bulk.len(), 1);
+    let ep = &bulk[0]["data"];
+    assert_eq!(ep["kind"], "bulk");
+    assert_eq!(ep["direction"], "IN");
+    assert_eq!(ep["packet_bytes"], 512);
+    assert!(ep["interval_us"].is_null());
+    let after = bus.rows(&["links"]);
+    let link = after.iter().find(|r| r["data"]["path"] == "1-1").unwrap();
+    let previous = periodic_before.iter().find(|r| r["data"]["path"] == "1-1").unwrap();
+    assert_eq!(link["data"]["estimated_us_per_ms"], previous["data"]["estimated_us_per_ms"]);
+    let bound = link["data"]["bulk_endpoints"][0]["payload_us_per_max_packet"].as_f64().unwrap();
+    assert!((bound - 512.0 * 8.0 / 480.0).abs() < 1e-9);
+}
+
+#[test]
 fn unchanged_poll_emits_no_changes() {
     let rows = Bus::new().rows(&["watch", "--count", "2", "--interval-ms", "1"]);
     assert!(rows.iter().any(|r| r["type"] == "device_change" && r["data"]["after"]["path"] == "1-3"));
