@@ -1,5 +1,6 @@
 mod capture;
 mod report;
+mod watch;
 
 use clap::{Parser, ValueEnum};
 use isols_tracing::TraceArgs;
@@ -12,8 +13,11 @@ struct Args {
     #[arg(long, default_value = "combine")]
     node: String,
     /// Capture window, in seconds. Works even when no graphs are active.
-    #[arg(long, default_value = "5")]
-    seconds: NonZeroU32,
+    #[arg(long)]
+    seconds: Option<NonZeroU32>,
+    /// Stream sparse, coalesced JSONL incidents until stopped.
+    #[arg(long, conflicts_with = "format")]
+    watch: bool,
     /// Graph timing output on stdout.
     #[arg(long, value_enum, default_value = "jsonl")]
     format: Format,

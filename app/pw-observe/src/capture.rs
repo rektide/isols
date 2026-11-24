@@ -1,4 +1,4 @@
-use super::{Args, report::Report};
+use super::{Args, report::Report, watch::Watch};
 use pipewire_native::{
     context::Context,
     core::CoreEvents,
@@ -98,7 +98,11 @@ pub(super) fn run(args: Args) -> Result<(), Box<dyn Error>> {
         })),
         ..Default::default()
     });
-    let report = Arc::new(Mutex::new(Report::new(args.format, io::BufWriter::new(io::stdout()))?));
+    let report = Arc::new(Mutex::new(if args.watch {
+        Output::Watch(Watch::new(io::BufWriter::new(io::stdout()), args.node.clone())?)
+    } else {
+        Output::Capture(Report::new(args.format, io::BufWriter::new(io::stdout()))?)
+    }));
     let (writer, write_error, filter) = (report.clone(), error.clone(), args.node.clone());
     let hook = proxy.add_listener(ProfilerEvents {
         profile: Some(Box::new(move |sample| {
@@ -110,10 +114,13 @@ pub(super) fn run(args: Args) -> Result<(), Box<dyn Error>> {
             }
         })),
     });
-    let deadline = Instant::now() + Duration::from_secs(args.seconds.get().into());
+    let deadline = args
+        .seconds
+        .map(|s| Instant::now() + Duration::from_secs(s.get().into()))
+        .or_else(|| (!args.watch).then(|| Instant::now() + Duration::from_secs(5)));
     let mut result = Ok(());
-    while Instant::now() < deadline {
-        result = step(&ml, &error, deadline);
+    while deadline.is_none_or(|d| Instant::now() < d) {
+        result = step(&ml, &error, deadline.unwrap_or_else(|| Instant::now() + Duration::from_millis(100))).and_then(|()| report.lock().unwrap().tick());
         if result.is_err() {
             break;
         }
@@ -122,9 +129,37 @@ pub(super) fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let mut report = report.lock().unwrap();
     report.finish()?;
     result?;
-    eprintln!("{} graph samples; {} matching node observations", report.samples, report.matches);
-    if report.matches == 0 {
-        return Err(format!("no active node matched {:?} during capture; check pw-top or try --node ''", args.node).into());
+    if let Output::Capture(report) = &*report {
+        eprintln!("{} graph samples; {} matching node observations", report.samples, report.matches);
+        if report.matches == 0 {
+            return Err(format!("no active node matched {:?} during capture; check pw-top or try --node ''", args.node).into());
+        }
     }
     Ok(())
+}
+
+enum Output {
+    Capture(Report<io::BufWriter<io::Stdout>>),
+    Watch(Watch<io::BufWriter<io::Stdout>>),
+}
+
+impl Output {
+    fn sample(&mut self, s: &pipewire_native::proxy::profiler::ProfilerSample<'_>, filter: &str) -> io::Result<()> {
+        match self {
+            Self::Capture(r) => r.sample(s, filter),
+            Self::Watch(w) => w.sample(s),
+        }
+    }
+    fn tick(&mut self) -> io::Result<()> {
+        match self {
+            Self::Capture(_) => Ok(()),
+            Self::Watch(w) => w.tick(),
+        }
+    }
+    fn finish(&mut self) -> io::Result<()> {
+        match self {
+            Self::Capture(r) => r.finish(),
+            Self::Watch(w) => w.finish(),
+        }
+    }
 }

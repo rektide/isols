@@ -5,7 +5,7 @@ use serde_json::Value;
 
 // The graph clock intentionally differs from the follower's activation and
 // from capture time. An async follower can report an earlier cycle.
-fn graph<'a>(followers: &'a [FollowerNodeSample<'a>]) -> ProfilerSample<'a> {
+pub(crate) fn graph<'a>(followers: &'a [FollowerNodeSample<'a>]) -> ProfilerSample<'a> {
     ProfilerSample {
         info: SampleInfo {
             counter: 10,
@@ -37,7 +37,7 @@ fn graph<'a>(followers: &'a [FollowerNodeSample<'a>]) -> ProfilerSample<'a> {
     }
 }
 
-fn node(name: &str, id: u32) -> NodeSample<'_> {
+pub(crate) fn node(name: &str, id: u32) -> NodeSample<'_> {
     NodeSample {
         id,
         name,

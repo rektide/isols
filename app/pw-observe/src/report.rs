@@ -8,7 +8,7 @@ use std::{
 };
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Serialize)]
 struct Activation<'a> {
