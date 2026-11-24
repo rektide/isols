@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["usb/model", "usb/linux", "usb/budget", "audio/linux", "app/cli"]
-exclude = ["app/tty"] # optional native renderer, uses a sibling Bombshurs checkout
+members = ["usb/model", "usb/linux", "usb/budget", "audio/linux", "app/cli", "observation/tracing"]
+exclude = ["app/tty", "app/pw-observe"] # optional tools with experimental sibling checkouts
 default-members = ["app/cli"]
 
 [workspace.package]

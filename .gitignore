@@ -5,4 +5,5 @@
 .beads-credential-key
 /target/
 /app/tty/target/
+/app/pw-observe/target/
 /.test-agent/
