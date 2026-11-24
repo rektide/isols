@@ -25,6 +25,8 @@ Start with [the graph capture](../../app/pw-observe/README.md). It already answe
 
 ## The first comparison I'd make
 
+The [external C module experiment](../../audio/combine-lab/README.md) now supplies a working two-target fixture. Its saved trace contains 141 `combine_input_process` callbacks and 282 successful `pw_stream_queue_buffer` calls in the per-target branch. This confirms the probe placement on a private dummy-clock graph. It leaves questions about independent hardware clocks and real-time overhead open.
+
 The [compfuzor inventory and verified live routes](compfuzor-audio0.gpt62sh.md) give us a reference graph: PCI line-in drives `pw-loopback → combine_sink`, whose five stereo playback streams have public links to their hardware sinks. `hex` is in another driver group. The surround router is staged, not in that path. Use `pw-dump` alongside a capture to establish links; overlapping bars alone don't establish a route.
 
 Use a private combined sink with **two targets**. Keep an A run with probes disabled; in B enable the internal probes. Add a target after the graph is running, then remove it and continue capturing the remaining one. Identify targets by stable properties as well as transient node IDs. Record branch counts (empty input, empty target, successful queue/trigger), intended vs applied delay in samples, graph quantum, wait/process intervals and xrun **deltas**. A probe that merely sits around a callback cannot tell you which branch was taken. Use an asymmetric known signal if validating delivery: trace counts do not establish channel mapping or acoustic synchronization.
