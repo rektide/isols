@@ -10,6 +10,9 @@ const WINDOW: Duration = Duration::from_secs(1);
 const HEARTBEAT: Duration = Duration::from_secs(30);
 const MAX_GRAPHS: usize = 64;
 const MAX_NODES: usize = 128;
+// journald's default stream line limit is 48 KiB. Keep a whole incident a
+// single JSON message even if a very busy graph exceeds our detail budget.
+const DETAIL_BYTES: usize = 32 * 1024;
 
 fn unix_ms() -> u64 {
     SystemTime::now()
@@ -57,6 +60,7 @@ struct Pending {
     observations: u64,
     details: Vec<Value>,
     omitted: u64,
+    bytes: usize,
 }
 
 pub(super) struct Watch<W> {
@@ -68,6 +72,7 @@ pub(super) struct Watch<W> {
     heartbeat: Instant,
     samples: u64,
     matching: u64,
+    last_counts: (u64, u64),
     dropped_graphs: u64,
 }
 impl<W: Write> Watch<W> {
@@ -82,6 +87,7 @@ impl<W: Write> Watch<W> {
             heartbeat: now,
             samples: 0,
             matching: 0,
+            last_counts: (0, 0),
             dropped_graphs: 0,
         };
         w.write(json!({"schema":1,"event":"start","unix_ms":unix_ms(),"node_filter":w.filter,"window_ms":1000,"heartbeat_ms":30000,"large_fraction":0.5}))?;
@@ -168,12 +174,16 @@ impl<W: Write> Watch<W> {
             } else if let Some(delta) = delta {
                 changes.push(node_change(n, asynchronous, selected, hardware, Some(delta), (wait, busy), quantum_ns));
             }
-            state.name = n.name.to_owned();
+            if !same {
+                n.name.clone_into(&mut state.name);
+            }
             state.xruns = xrun;
             state.signal = n.signal_time_ns;
         }
         graph.nodes.retain(|id, _| seen.contains(id));
-        graph.name = s.driver.name.to_owned();
+        if graph.name != s.driver.name {
+            s.driver.name.clone_into(&mut graph.name);
+        }
         graph.counter = s.info.counter;
         graph.clock_ns = s.driver_clock.nsec;
         graph.xruns = s.info.xrun_count;
@@ -182,7 +192,7 @@ impl<W: Write> Watch<W> {
         if !changes.is_empty() {
             let p = self.pending.entry(id).or_default();
             p.observations += 1;
-            if p.details.len() >= 16 {
+            if p.details.len() >= 16 || p.bytes >= DETAIL_BYTES {
                 p.omitted += 1;
                 return Ok(());
             }
@@ -205,7 +215,22 @@ impl<W: Write> Watch<W> {
                 })
                 .collect();
             let clocks: Vec<Value> = s.follower_clocks.iter().take(MAX_NODES).map(|c| json!({"id":c.id,"name":c.name,"clock_ns":c.nsec,"delay":c.delay,"rate_num":c.rate.num,"rate_denom":c.rate.denom,"rate_diff":c.rate_diff})).collect();
-            p.details.push(json!({"unix_ms":unix_ms(),"driver_id":id,"driver_name":s.driver.name,"sample":s.info.counter,"cycle":s.driver_clock.cycle,"clock_ns":s.driver_clock.nsec,"quantum":q.0,"rate_num":q.1,"rate_denom":q.2,"quantum_ns":quantum_ns,"changes":changes,"nodes":context,"follower_clocks":clocks}));
+            let mut detail = json!({"unix_ms":unix_ms(),"driver_id":id,"driver_name":s.driver.name,"sample":s.info.counter,"cycle":s.driver_clock.cycle,"clock_ns":s.driver_clock.nsec,"quantum":q.0,"rate_num":q.1,"rate_denom":q.2,"quantum_ns":quantum_ns,"changes":changes,"nodes":context,"follower_clocks":clocks});
+            let mut size = serde_json::to_vec(&detail)?.len() + 1;
+            if size > DETAIL_BYTES {
+                let obj = detail.as_object_mut().expect("object literal");
+                obj.remove("nodes");
+                obj.remove("follower_clocks");
+                obj.insert("context_omitted".into(), true.into());
+                size = serde_json::to_vec(&detail)?.len() + 1;
+            }
+            if size <= DETAIL_BYTES - p.bytes {
+                p.bytes += size;
+                p.details.push(detail);
+            } else {
+                p.bytes = DETAIL_BYTES;
+                p.omitted += 1;
+            }
         }
         Ok(())
     }
@@ -216,7 +241,17 @@ impl<W: Write> Watch<W> {
             self.window = now;
         }
         if now.duration_since(self.heartbeat) >= HEARTBEAT {
-            self.write(json!({"schema":1,"event":"heartbeat","unix_ms":unix_ms(),"samples":self.samples,"matching_graph_samples":self.matching,"tracked_graphs":self.graphs.len(),"dropped_graph_samples":self.dropped_graphs,"load":load_context()}))?;
+            let recent = self.matching - self.last_counts.1;
+            let all = self.samples - self.last_counts.0;
+            let coverage = if recent > 0 {
+                "matched"
+            } else if all > 0 {
+                "no_matching_graph_samples"
+            } else {
+                "no_profiler_samples"
+            };
+            self.write(json!({"schema":1,"event":"heartbeat","unix_ms":unix_ms(),"coverage":coverage,"matching_since_heartbeat":recent,"samples_since_heartbeat":all,"samples":self.samples,"matching_graph_samples":self.matching,"tracked_graphs":self.graphs.len(),"dropped_graph_samples":self.dropped_graphs,"load":load_context()}))?;
+            self.last_counts = (self.samples, self.matching);
             self.heartbeat = now;
         }
         self.graphs.retain(|_, g| now.duration_since(g.last_seen) < HEARTBEAT);
@@ -404,5 +439,11 @@ mod tests {
         assert_eq!(r[1]["omitted"], 9);
         assert_eq!(r[1]["details"].as_array().unwrap().len(), 16);
         assert_eq!(r[2]["event"], "heartbeat");
+        assert_eq!(r[2]["coverage"], "matched");
+        w.sample(&graph(&[])).unwrap();
+        w.heartbeat = Instant::now() - HEARTBEAT;
+        w.tick().unwrap();
+        let rows = rows(&w);
+        assert_eq!(rows.last().unwrap()["coverage"], "no_matching_graph_samples");
     }
 }

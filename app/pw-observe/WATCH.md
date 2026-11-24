@@ -11,6 +11,7 @@ sources:
   - { resource: https://github.com/PipeWire/pipewire/blob/1.6.9/spa/plugins/alsa/alsa-pcm.c#L3186-L3240, title: "Playback follower resync, rate limiting, rewind/silence requests and DLL reset" }
   - { resource: https://github.com/PipeWire/pipewire/blob/1.6.9/src/modules/module-combine-stream.c#L533-L604, title: "Combine compares stream delays and resizes per-stream delay buffers" }
   - { resource: https://github.com/PipeWire/pipewire/blob/1.6.9/src/pipewire/settings.c#L144-L147, title: "Daemon log-level metadata accepts the topic configuration string at runtime" }
+  - { resource: https://github.com/PipeWire/pipewire/blob/1.6.9/src/modules/module-profiler.c#L326, title: "Oversized driver samples are skipped before emission" }
 ---
 
 # Catch the next glitch
@@ -64,5 +65,9 @@ pw-metadata -n settings 0 log.level '2'             # restore your original stri
 This affects daemon logging until restored or the daemon restarts. The helper does not set it. For an external module host, the host owns that topic. The [instrumented C lab](../../audio/combine-lab/README.md) can demonstrate successful target queues without modifying desktop audio; those probes alone don't establish a resize.
 
 **3. Graph scheduling: circumstantial evidence.** A profiler xrun delta, long wait or busy interval, or quantum change near the mark can help distinguish a late graph from a correction limited to one follower. These measurements describe the graph activation; they cannot confirm a combine resize, speaker-to-speaker phase, or the sound that reached the room. Counter baselines and health records are useful even when no incident occurs. The [short timeline capture](README.md) remains available for zooming in on individual nodes.
+
+The watch subscribes once and aggregates matching graphs into one-second incident windows. A new wait or process interval at least half the driver quantum, an increasing xrun count, or a graph rate/quantum change can trigger a record. Records include selected node and ALSA-node context and reported follower clocks. Repeated activations and initial counter values aren't xrun spikes. Detail is capped; `omitted` counts omitted observations. Linux pressure/load readings are taken at flush time. Every 30 seconds the heartbeat reports how many samples actually included the selected graph.
+
+**Check `coverage` before interpreting quiet periods.** On this host a 30-second interval received 11,251 samples but **zero** from the combine graph, despite `pw-dump` marking it running. The PCI-input driver group then included 144 running followers, 131 named `PulseAudio Volume Control`; `pw-top` also lacked timing for that group. PipeWire 1.6.9 builds a whole driver record in a fixed 16 KiB buffer and skips oversized records. That is a plausible cause here. `no_matching_graph_samples` means timing was unavailable, not glitch-free playback. The journal-based resync/mark monitor still works. For a comparison you can close an unused volume-meter UI and inspect the next heartbeat without changing audio routing.
 
 For a useful comparison, mark the sound in both a busy and an ordinary session; also note an interval with similar resync warnings where playback **sounded fine**. A repeated association to one device or to a multi-device cluster is more informative than the raw number of warnings. If the sound is a sustained stereo-image shift rather than a tick or brief dropout, the next measurement would be relative output delay over time.
