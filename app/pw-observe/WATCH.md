@@ -23,6 +23,7 @@ w=app/pw-observe/bin/combine-watch
 "$w" devices               # e.g. front:0 → a particular alsa_output node, now
 "$w" resyncs '1 hour ago'   # per-device counts from existing PipeWire logs; no build needed
 "$w" corrections '5 min ago' # individual timestamped messages and requested sizes
+"$w" bursts '1 hour ago'    # cases where multiple playback devices reported within 20 ms
 "$w" start                 # build, then start the external profiler in a user service
 "$w" follow                # Ctrl-C closes the viewer; the service keeps observing
 ```
@@ -47,6 +48,8 @@ spa.alsa: front:4p: follower avail:240 delay:240 target:512 thr:256, resync (5 s
 ```
 
 In PipeWire 1.6.9 this comes from `alsa_write_sync`: with `delay < target` the code requests `target − delay` frames of silence; with `delay > target` it requests a rewind of the difference. Here that was 272 frames (about 5.7 ms at 48 kHz). In the same ~11 ms window the Dell, X-Fi and FiiO playback PCMs also logged shortfalls. The four path-to-device associations matched the live registry after the event. Card numbers can change across re-enumeration. The logged frames are correction **requests**, not measured silence at the speakers. The message is rate-limited; `reported_suppressed` in the roll-up is the sum of reported limiter values, **not** a count of additional proven audible glitches. The roll-up ignores capture-side resyncs, which have different semantics.
+
+`bursts` scans that same journal without attaching a client to PipeWire. Each JSON line flags a new warning with **another distinct playback device in the preceding 20 ms**. It uses monotonic journal receipt times from one boot. `error_frames = delay − target`; a negative value means the silence path. Four warnings can produce three successively larger groups. These are candidates to listen for, not four independent clocks proven to have slipped simultaneously.
 
 **2. Combine-stream delay compensation: different direct evidence.** The installed `pw-combine.conf` enables `combine.latency-compensate`. When a stream delay changes, the C module can take the largest stream delay, subtract each stream's delay, and adjust that stream's delay buffer. The Info line `stream N latency compensation samples:M` is logged when buffer size needs to change; it gives the requested new size, not the delta or confirmation that allocation succeeded. For rule-matched streams, `N` is the target's registry ID (third column of `devices`, valid during that object's lifetime). At the observed default daemon log level `2` (Warn) you won't see these Info messages. If you specifically want them, PipeWire **1.6.9**, with combine loaded in the daemon, supports this temporary change:
 

@@ -50,7 +50,11 @@ case ${1:-help} in
         ;;
     resyncs)
         journalctl --user -b -u pipewire.service --since "${2:-1 hour ago}" --no-pager -o cat |
-            jq -nR -f "$app/examples/resyncs.jq"
+            jq -nR -L "$app/examples" -f "$app/examples/resyncs.jq"
+        ;;
+    bursts)
+        journalctl --user -b -u pipewire.service --since "${2:-1 hour ago}" --no-pager -o json |
+            jq -nc -L "$app/examples" -f "$app/examples/resync-bursts.jq"
         ;;
     help|-h|--help)
         cat <<'EOF'
@@ -60,6 +64,7 @@ combine-watch mark [DESCRIPTION]       Mark a sound; e.g. mark 'left jumped duri
 combine-watch around                   Show ±30 seconds around the latest mark this boot
 combine-watch devices                  Map current ALSA playback names to PipeWire nodes
 combine-watch resyncs [SINCE]          Count visible playback resync log lines per device
+combine-watch bursts [SINCE]           Find multiple playback devices resyncing within 20 ms
 combine-watch corrections [SINCE]      Show ALSA follower resync and combine resize messages
 EOF
         ;;
