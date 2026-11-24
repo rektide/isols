@@ -14,6 +14,8 @@ sources:
 
 # Watch combine and loopback over time
 
+For intermittent audible slips during normal playback, start with [the continuous watcher and heard marks](WATCH.md). PipeWire already logs ALSA follower resyncs; a user-service monitor adds graph context around them.
+
 **Which node waited, which node ran, and for how long?** `isols-pw-observe` binds the existing PipeWire Profiler and records its node measurements. It creates no audio nodes, captures no PCM and does not reconfigure or restart PipeWire. Binding the interface does ask the daemon to collect profiler samples.
 
 From the `isols` root, with `../pipewire-native-rs-node` alongside it:

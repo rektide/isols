@@ -32,6 +32,8 @@ Which USB link is short on scheduled time, and which devices are asking for it? 
 
 **To watch audio processing over time**, use the separate [PipeWire observer](app/pw-observe/README.md). It records when combine or loopback nodes were signalled, woke and finished. Open the result in Perfetto or Tracy, with a track per node. No module rebuild or routing change is needed for this view.
 
+For an occasional audible **resync under load**, use the [continuous monitor](app/pw-observe/WATCH.md): see which playback devices reported a correction and mark what you heard against the same journal timeline.
+
 ```sh
 cargo run --release                             # human topology tree
 cargo run --release -- tree --only iso           # trace isochronous endpoints to their root ports

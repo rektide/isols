@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Run the native observer as a transient desktop-user service. PipeWire already
+# journals its own messages; query those in place rather than logging a copy.
+set -euo pipefail
+app=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+unit=isols-combine-watch.service
+marker=isols-heard
+
+journal() {
+    journalctl --user -b --no-pager -o short-iso-precise "$@" \
+        _SYSTEMD_USER_UNIT=pipewire.service + "_SYSTEMD_USER_UNIT=$unit" + "SYSLOG_IDENTIFIER=$marker"
+}
+
+case ${1:-help} in
+    start)
+        cargo build --release --locked --manifest-path "$app/Cargo.toml" --target-dir "$app/target"
+        # The manager owns the process across terminal disconnects. Retry on
+        # daemon/socket loss; every new observer has fresh baselines.
+        exec systemd-run --user --unit="$unit" --collect --service-type=exec \
+            -p Restart=on-failure -p RestartSec=10s -p StandardOutput=journal -p StandardError=journal \
+            -- "$app/target/release/isols-pw-observe" --watch --node combine --trace off
+        ;;
+    stop) exec systemctl --user stop "$unit" ;;
+    status) exec systemctl --user --no-pager status "$unit" ;;
+    follow) journal -f -n 15 ;;
+    recent) journal --since "${2:-10 minutes ago}" ;;
+    corrections)
+        exec journalctl --user -b -u pipewire.service --no-pager -o short-iso-precise \
+            --since "${2:-1 hour ago}" --grep 'follower .*resync|latency compensation samples:'
+        ;;
+    mark)
+        shift
+        # Log one line, early, so the observation time isn't delayed by a pw-dump.
+        load=$(cut -d' ' -f1 /proc/loadavg)
+        psi=$(awk '/^some/ {print $2}' /proc/pressure/cpu 2>/dev/null) || psi=unavailable
+        printf 'heard: %s | host load1=%s cpu_psi_some_%s\n' "${*:-audio glitch}" "$load" "$psi" | systemd-cat -t "$marker"
+        ;;
+    around)
+        # Journal receipt time, boot-scoped; don't confuse a marker with a claim
+        # about the exact audio frame the listener heard.
+        us=$(journalctl --user -b -t "$marker" -n 1 -o json --no-pager | jq -r '.__REALTIME_TIMESTAMP')
+        if [[ ! $us =~ ^[0-9]+$ ]]; then echo 'No marker this boot; use combine-watch mark when you hear the glitch.' >&2; exit 1; fi
+        sec=$((us / 1000000))
+        journal --since "@$((sec - 30))" --until "@$((sec + 31))"
+        ;;
+    devices)
+        pw-dump | jq -r '.[] | select(.type == "PipeWire:Interface:Node") | .id as $id | .info.props |
+            select(."api.alsa.path" != null and ."media.class" == "Audio/Sink") |
+            [."api.alsa.path", ."node.name", $id] | @tsv'
+        ;;
+    resyncs)
+        journalctl --user -b -u pipewire.service --since "${2:-1 hour ago}" --no-pager -o cat |
+            jq -nR -f "$app/examples/resyncs.jq"
+        ;;
+    help|-h|--help)
+        cat <<'EOF'
+combine-watch start | status | stop     Transient user service (default desktop graph)
+combine-watch follow | recent [SINCE]  PipeWire messages, graph monitor, and heard marks
+combine-watch mark [DESCRIPTION]       Mark a sound; e.g. mark 'left jumped during build'
+combine-watch around                   Show ±30 seconds around the latest mark this boot
+combine-watch devices                  Map current ALSA playback names to PipeWire nodes
+combine-watch resyncs [SINCE]          Count visible playback resync log lines per device
+combine-watch corrections [SINCE]      Show ALSA follower resync and combine resize messages
+EOF
+        ;;
+    *) echo "Unknown command: $1 (see --help)" >&2; exit 2 ;;
+esac
