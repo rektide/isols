@@ -24,6 +24,8 @@ obs=app/pw-observe/target/release/isols-pw-observe
 "$obs" --node combine --seconds 5 --format perfetto > combine.json
 ```
 
+The [library-side consumer account](file:///home/rektide/src/pipewire-native-rs-node/doc/consumer/isols.md) records the tested native API and startup/error-handling details. The separate manifest keeps the USB CLI build independent of this experimental checkout.
+
 Open `combine.json` in **Perfetto → Open trace file**. Or, with Tracy's Chrome importer installed:
 
 ```sh
