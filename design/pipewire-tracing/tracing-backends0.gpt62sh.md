@@ -7,17 +7,20 @@ status: draft
 generated:
   by: model:openai/gpt-6.2-sol#high
   at: 2026-11-24
+updated: { by: "model:zai-coding-plan/glm-5.4#max", at: 2026-11-24 }
 sources:
   - resource: opencode://ses_df4902fddffeS4GY7TuQskg8PQ
-    title: Archive-first backend, clock, launch policy and local precedent investigation
+    title: Archive-first backend, clock, launch policy and local precedent investigation, then the integration addendum separating live proof from proposal
   - resource: /app/pw-observe/src/capture.rs
     title: Experimental Profiler listener on the observer main loop
+  - resource: /app/pw-observe/Cargo.toml
+    title: Path dependencies on the sibling native library checkout
   - resource: /app/pw-observe/src/report.rs
     title: Graph timing JSONL and Perfetto rendering
   - resource: /observation/tracing/src/lib.rs
     title: Experimental shared Clap arguments and process subscriber installation
   - resource: file:///home/rektide/src/pipewire-native-rs-node/pipewire/src/proxy/profiler.rs
-    title: Profiler timing fields and observer API at 61924a094d46
+    title: Profiler timing fields and observer API at jj baseline ed948ad0; the git HEAD of that checkout is stale
   - resource: file:///home/rektide/src/pipewire-native-rs-node/.design/verification/tracing-delivery0.gpt6a.md
     title: Delivered off-native scoped tracing, writer and verification precedent
   - resource: https://docs.rs/crate/tracing-tracy/0.12.0/source/src/lib.rs
@@ -75,3 +78,20 @@ Use the current narrow feature set (`default-features = false`, `enable`, `only-
 ## Lab acceptance and deferrals
 
 Use one private graph with a known active node and a finite capture. Keep a trace-off JSONL/Perfetto witness, then stderr and a pinned wire-82 Tracy run. Have the collector attach at 127.0.0.1 on a dedicated port before useful work (allow for on-demand startup); retain tool commit/flags, attach result, valid saved capture and a visible `observer.profile_sample` zone. Exercise the wire-83 mismatch as a bounded negative case if useful, and reject a missing attach, truncated output or empty capture as proof. Compare matching graph schema/identities, units and plausible per-activation counts, not byte equality across live runs. Check feature-off CLI rejection and no listener in `off`/stderr even in the Tracy-capable build. This is functional evidence, not an RT cost sign-off. Defer C instrumentation, cross-process clock alignment, async writers, backend switching, OTLP and OpAMP until a named unresolved question justifies them. This note used archived/installed source and the capture version banner; it did not run a collection or alter the lab.
+
+## Integration addendum: proof versus proposal (2026-11-24)
+
+The body above was written by `openai/gpt-6.2-sol#high` and is unchanged except for the corrected library revision in its source list. This addendum supersedes its closing sentence: a collection has now run.
+
+**Library revision.** `app/pw-observe` depends on the sibling checkout by path (`pipewire-native`, `pipewire-native-spa`). There `jj` is authoritative and git HEAD `61924a09` is stale. The baseline is `ed948ad0b6e8` ("Retain exact settlement when a managed scope never reaches the owner"); working copy `b8b4ec0f05c3` adds only `.beads` bookkeeping, so the compiled source equals the baseline. jj ids are mutable; re-record them at any later acceptance.
+
+**Proven on the active desktop graph** (parent's lab, 2026-11-23; raw records are uncommitted scratch in `.test-agent/combine/`):
+
+- **Rust client with the pinned collector.** `tracy-capture` built from the v0.14.1 git archive connected on `127.0.0.1:38491`: 3 frames, 2.09 s span, 1,176 zones, `observer.tracy` saved (8,131 bytes on disk; its log says 8,121). `tracy-csvexport` 0.15.0 reads that file. Every zone is `observer.profile_sample` at `src/capture.rs:78`, arriving at the trace-off rate: 141 zones per 0.25 s against 141 graph samples per 0.25 s in `live.jsonl`. That is a rate match, not a per-callback reconciliation; the observer ran about 8 s by its sample count (4,511) and the capture covers only the first 2.09 s.
+- **Listener cost from inside.** Zone execution: median 4.2 µs, p90 159 µs, mean 253 µs, maximum 79.3 ms; eight zones exceed 5 ms. The saved stderr-mode run (1,122 spans) stayed under 0.19 ms. The tail's cause is not attributed; candidates are Tracy client work on the listener thread and host scheduling in that run. Compare equal windows before citing a Tracy cost.
+- **0.15.0 as an offline importer.** `combine-perfetto.json` (1,542,380 bytes) became `graph.tracy` (99,779 bytes) through `tracy-import-chrome`, whose installed banner reads `0.15.0 / c7e1ead8` (`import.log` keeps only progress lines). The wire constraint applies to the collector; the file reader and importer may be newer. `graph.tracy` and `observer.tracy` are separate files, not a merged timeline.
+- **Launch policy as proposed.** A feature-off build rejects `--trace tracy` (`[possible values: off, stderr]`). `off` and `stderr` runs complete captures, an unmatched node filter returns the typed error, and both report tests pass.
+
+**Still proposal.** The wire-83 handshake rejection (source-read, absent from the saved records), a merged graph and observer view with clock anchors, any realtime cost number, runtime filter reload and OpAMP.
+
+**The C lab is separate.** The isolated lab holds local upstream PipeWire 1.6.9 C sources and, per its README, is not to be installed or loaded into the desktop daemon. This session did not inspect or run it, and nothing above covers it. I found no Tracy headers or client library under `/usr/local/include` or `/usr/local/lib` (`pkg-config --modversion tracy` is empty), and the `tracy-0141` tree there has built only `tracy-capture`. A C `TracyCZone` client therefore needs its own build from one named tree and a collector of the same wire version. Do not pair a client from one tree with a collector from another, and do not carry the Rust compatibility result over to it.
