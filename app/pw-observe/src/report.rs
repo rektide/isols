@@ -7,6 +7,9 @@ use std::{
     io::{self, Write},
 };
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Serialize)]
 struct Activation<'a> {
     schema: u32,
@@ -71,6 +74,15 @@ struct Track {
     // Successive profiler samples can describe the same activation.
     wait: Option<(u64, u64)>,
     busy: Option<(u64, u64)>,
+}
+
+fn fresh_interval(slot: &mut Option<(u64, u64)>, start: u64, duration: Option<u64>) -> Option<(u64, u64)> {
+    let interval = (start, duration?);
+    if *slot == Some(interval) {
+        return None;
+    }
+    *slot = Some(interval);
+    Some(interval)
 }
 
 pub(super) struct Report<W> {
@@ -138,21 +150,15 @@ impl<W: Write> Report<W> {
                         ..Track::default()
                     };
                 }
-                let mut changed = |name, start, duration: Option<u64>, wait| {
-                    let slot = if wait { &mut track.wait } else { &mut track.busy };
-                    let interval = (start, duration?);
-                    if *slot == Some(interval) {
-                        return None;
-                    }
-                    *slot = Some(interval);
-                    Some((name, interval))
-                };
-                let wait = changed("wait", r.signal_ns, r.wait_ns, true);
-                let busy = changed("process", r.awake_ns, r.busy_ns, false);
+                let wait = fresh_interval(&mut track.wait, r.signal_ns, r.wait_ns);
+                let busy = fresh_interval(&mut track.busy, r.awake_ns, r.busy_ns);
                 if rename {
                     self.event(json!({"ph":"M","name":"thread_name","pid":pid,"tid":tid,"args":{"name":r.node_name}}))?;
                 }
-                for (name, (start, duration)) in [wait, busy].into_iter().flatten() {
+                for (name, interval) in [("wait", wait), ("process", busy)] {
+                    let Some((start, duration)) = interval else {
+                        continue;
+                    };
                     self.event(json!({"ph":"X", "cat":"pipewire.activation", "pid":pid, "tid":tid,
                         "name":name, "ts":start as f64 / 1e3, "dur":duration as f64 / 1e3,
                         "args":{"node":r.node_name,"driver":r.driver_name,"cycle":r.cycle,"async":r.asynchronous,

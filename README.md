@@ -1,13 +1,15 @@
 ---
 type: ProjectOverview
-title: isols — USB periodic link budgets
-description: A read-only Rust CLI for tracing selected USB periodic commitments to the links that carry them.
+title: isols — USB periodic link budgets and PipeWire observation
+description: Read-only Linux tools for inspecting selected USB commitments and watching audio graph activations over time.
 resource: /README.md
 status: draft
 generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-22
 sources:
+  - resource: "opencode://ses_df49096ebffePMRJpFSL1zRxHl"
+    title: Native PipeWire graph timeline, combine experiments and selectable tracing backends
   - resource: "opencode://ses_df84e141bffejswl01jphpsuEb"
     title: Kernel-reported USB companion port pairs in the topology tree
   - resource: "opencode://ses_dfaa75c07ffe7KmG3lMezeXSbV"
@@ -27,6 +29,8 @@ sources:
 # isols
 
 Which USB link is short on scheduled time, and which devices are asking for it? `isols` traces selected isochronous and interrupt endpoints to the links that carry them. Run it on Linux without opening a USB device or changing its settings.
+
+**To watch audio processing over time**, use the separate [PipeWire observer](app/pw-observe/README.md). It records when combine or loopback nodes were signalled, woke and finished. Open the result in Perfetto or Tracy, with a track per node. No module rebuild or routing change is needed for this view.
 
 ```sh
 cargo run --release                             # human topology tree

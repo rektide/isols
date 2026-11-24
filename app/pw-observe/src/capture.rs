@@ -5,6 +5,7 @@ use pipewire_native::{
     main_loop::MainLoop,
     properties::Properties,
     proxy::{
+        HasProxy, ProxyEvents,
         profiler::{Profiler, ProfilerEvents},
         registry::RegistryEvents,
     },
@@ -22,6 +23,14 @@ impl Drop for Entered {
     fn drop(&mut self) {
         self.0.leave();
     }
+}
+
+type Errors = Arc<Mutex<Option<io::Error>>>;
+
+fn step(ml: &MainLoop, errors: &Errors, deadline: Instant) -> io::Result<()> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    ml.iterate(Some(remaining.min(Duration::from_millis(100))))?;
+    errors.lock().unwrap().take().map_or(Ok(()), Err)
 }
 
 pub(super) fn run(args: Args) -> Result<(), Box<dyn Error>> {
@@ -42,59 +51,77 @@ pub(super) fn run(args: Args) -> Result<(), Box<dyn Error>> {
         })),
         ..Default::default()
     });
-    let error = Arc::new(Mutex::new(None::<io::Error>));
+    let error = Errors::default();
     let core_error = error.clone();
+    let done = Arc::new(Mutex::new(None));
+    let received = done.clone();
     core.add_listener(CoreEvents::new(
         None,
-        None,
+        Some(Box::new(move |id, seq| {
+            if id == 0 {
+                *received.lock().unwrap() = Some(seq);
+            }
+        })),
         Some(Box::new(move |id, _, code, msg| {
             *core_error.lock().unwrap() = Some(io::Error::other(format!("PipeWire object {id}: {msg} ({code})")));
         })),
     ));
+    let transport_error = error.clone();
+    core.proxy().add_listener(ProxyEvents {
+        error: Some(Box::new(move |_, code, msg| {
+            *transport_error.lock().unwrap() = Some(io::Error::other(format!("PipeWire transport: {msg} ({code})")));
+        })),
+        ..Default::default()
+    });
+    // The registry round trip distinguishes a missing profiler from an idle graph.
+    let seq = core.sync()?;
+    let startup = Instant::now() + Duration::from_secs(3);
+    while *done.lock().unwrap() != Some(seq) {
+        if Instant::now() >= startup {
+            return Err("PipeWire registry handshake timed out".into());
+        }
+        step(&ml, &error, startup)?;
+    }
+    let (id, version) = advertised
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or("no Profiler interface advertised (check libpipewire-module-profiler and permissions)")?;
+    let proxy = registry
+        .bind(id, types::interface::PROFILER, version.min(3))?
+        .downcast::<Profiler>()
+        .ok_or("unexpected Profiler proxy type")?;
+    let removed = error.clone();
+    proxy.proxy().add_listener(ProxyEvents {
+        removed: Some(Box::new(move || {
+            *removed.lock().unwrap() = Some(io::Error::other("Profiler object was removed"));
+        })),
+        ..Default::default()
+    });
     let report = Arc::new(Mutex::new(Report::new(args.format, io::BufWriter::new(io::stdout()))?));
-    let mut bound = None;
+    let (writer, write_error, filter) = (report.clone(), error.clone(), args.node.clone());
+    let hook = proxy.add_listener(ProfilerEvents {
+        profile: Some(Box::new(move |sample| {
+            // This runs on our observer's control thread, not the module's data loop.
+            let _span = tracing::info_span!("observer.profile_sample").entered();
+            let mut err = write_error.lock().unwrap();
+            if err.is_none() {
+                *err = writer.lock().unwrap().sample(sample, &filter).err();
+            }
+        })),
+    });
     let deadline = Instant::now() + Duration::from_secs(args.seconds.get().into());
     let mut result = Ok(());
     while Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        result = ml.iterate(Some(remaining.min(Duration::from_millis(100)))).map(|_| ());
-        if let Some(err) = error.lock().unwrap().take() {
-            result = Err(err);
-        }
+        result = step(&ml, &error, deadline);
         if result.is_err() {
             break;
         }
-        if bound.is_none()
-            && let Some((id, version)) = advertised.lock().unwrap().take()
-        {
-            let proxy = registry
-                .bind(id, types::interface::PROFILER, version.min(3))?
-                .downcast::<Profiler>()
-                .ok_or("unexpected Profiler proxy type")?;
-            let (writer, write_error, filter) = (report.clone(), error.clone(), args.node.clone());
-            let hook = proxy.add_listener(ProfilerEvents {
-                profile: Some(Box::new(move |sample| {
-                    // This runs on our observer's control thread, not the module's data loop.
-                    let _span = tracing::info_span!("observer.profile_sample").entered();
-                    let mut err = write_error.lock().unwrap();
-                    if err.is_none() {
-                        *err = writer.lock().unwrap().sample(sample, &filter).err();
-                    }
-                })),
-            });
-            bound = Some((proxy, hook));
-        }
     }
-    let has_profiler = bound.is_some();
-    if let Some((proxy, hook)) = bound {
-        proxy.remove_listener(hook);
-    }
+    proxy.remove_listener(hook);
     let mut report = report.lock().unwrap();
     report.finish()?;
     result?;
-    if !has_profiler {
-        return Err("no Profiler interface advertised (check libpipewire-module-profiler and permissions)".into());
-    }
     eprintln!("{} graph samples; {} matching node observations", report.samples, report.matches);
     if report.matches == 0 {
         return Err(format!("no active node matched {:?} during capture; check pw-top or try --node ''", args.node).into());
