@@ -25,6 +25,8 @@ Start with [the graph capture](../../app/pw-observe/README.md). It already answe
 
 ## The first comparison I'd make
 
+The [compfuzor inventory and verified live routes](compfuzor-audio0.gpt62sh.md) give us a reference graph: PCI line-in drives `pw-loopback → combine_sink`, whose five stereo playback streams have public links to their hardware sinks. `hex` is in another driver group. The surround router is staged, not in that path. Use `pw-dump` alongside a capture to establish links; overlapping bars alone don't establish a route.
+
 Use a private combined sink with **two targets**. Keep an A run with probes disabled; in B enable the internal probes. Add a target after the graph is running, then remove it and continue capturing the remaining one. Identify targets by stable properties as well as transient node IDs. Record branch counts (empty input, empty target, successful queue/trigger), intended vs applied delay in samples, graph quantum, wait/process intervals and xrun **deltas**. A probe that merely sits around a callback cannot tell you which branch was taken. Use an asymmetric known signal if validating delivery: trace counts do not establish channel mapping or acoustic synchronization.
 
 This is a better precursor to a new router than choosing a plugin API first. A SPA node can implement bounded sample mapping/copy/delay; discovering devices, creating streams to independent sinks, following hotplug and choosing clocks are different responsibilities. Start the external and SPA hosts with the same six-channel identity/remap test, then introduce unequal output clocks and queue shortages. Decide which policy to share after both hosts can demonstrate it.
