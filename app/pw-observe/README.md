@@ -42,6 +42,16 @@ Zoom in on one quantum. Each row is a PipeWire node. `wait` starts at signal and
 
 `--node` matches a literal substring of `node.name`, including auto-generated stream names. Use `pw-top` to find a running node, or `--node ''` for all nodes in the reported graphs. `PIPEWIRE_REMOTE` selects a different socket; leave it unset for the default. Requires PipeWire's profiler module and permission to bind it. An idle graph, a missing interface and a connection failure aren't evidence of zero processing: the command exits nonzero with a diagnostic. Use a finite `--seconds` so the Perfetto document closes normally. If you want streaming or interruptible capture, prefer JSONL. Output failure is an error.
 
+To see which hardware each stream was linked to, capture a registry snapshot from the same remote alongside a short window and run the [branch summary](examples/branches.jq):
+
+```sh
+pw-dump > registry.json
+"$obs" --seconds 2 > combine.jsonl
+jq -cs --slurpfile dump registry.json -f app/pw-observe/examples/branches.jq combine.jsonl
+```
+
+The summary matches node ID and name and reports median wait/process in µs. `active_downstream_at_snapshot` describes visible links at snapshot time. Combine's internal fan-out isn't one of those links, and this join doesn't track a later hotplug.
+
 ### Read a sample
 
 JSONL is one observation per matching node per graph sample. `clock_ns`, `cycle`, `quantum` and `rate_num / rate_denom` describe the driver clock. For example, 256 frames at 1/48000 seconds per frame gives a **5.33 ms** cycle. `signal_ns`, `awake_ns` and `finish_ns` are the node's own stamps. `wait_ns` and `busy_ns` are differences; `null` means the necessary stamps are zero, incomplete or out of order. `node_xruns` and `driver_xruns` are cumulative counts. Compare within the same node lifetime. Async follower stamps can refer to the preceding cycle. Profiler samples can be batched, skipped or repeat an activation. JSONL preserves repeats; the viewer omits consecutive duplicate intervals. One long wall-time interval is not a measurement of exclusive CPU time.
