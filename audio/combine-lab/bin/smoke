@@ -1,0 +1,91 @@
+#!/bin/bash
+set -euo pipefail
+LAB=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$LAB/../.." && pwd)
+SCRATCH=$ROOT/.test-agent/combine
+BUILD=$SCRATCH/build
+RUN=$(mktemp -d "$SCRATCH/run.XXXXXXXX")
+EVID=$SCRATCH/evidence
+mkdir -p "$RUN/runtime" "$RUN/config" "$EVID"
+chmod 700 "$RUN/runtime"
+exec 9>"$SCRATCH/smoke.lock"
+flock -n 9 || { echo 'another combine-lab smoke is running' >&2; exit 1; }
+PIDS=()
+cleanup() { for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || :; done; for pid in "${PIDS[@]}"; do wait "$pid" 2>/dev/null || :; done; }
+trap cleanup EXIT
+export XDG_RUNTIME_DIR=$RUN/runtime PIPEWIRE_RUNTIME_DIR=$RUN/runtime
+export XDG_CONFIG_HOME=$RUN/config HOME=$RUN/config
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$RUN/no-dbus
+unset PIPEWIRE_CONFIG_DIR PIPEWIRE_CONFIG_PREFIX PIPEWIRE_CONFIG_NAME PIPEWIRE_PROPERTIES SPA_PLUGIN_DIR
+export PIPEWIRE_REMOTE=$RUN/runtime/pipewire-0
+export PIPEWIRE_MODULE_DIR=$BUILD:$(pkg-config --variable=moduledir libpipewire-0.3)
+export PIPEWIRE_DEBUG=2
+[ -f "$BUILD/libpipewire-combine-lab.so" ] || { echo 'run bin/build first' >&2; exit 1; }
+if bash -c 'exec 3<>/dev/tcp/127.0.0.1/8186' 2>/dev/null; then echo 'Tracy port 8186 busy' >&2; exit 1; fi
+cat > "$RUN/daemon.conf" <<'CONF'
+context.properties = { core.daemon = true core.name = pipewire-0 default.clock.rate = 48000 default.clock.quantum = 1024 }
+context.spa-libs = { support.* = support/libspa-support audio.convert.* = audioconvert/libspa-audioconvert }
+context.modules = [
+ { name = libpipewire-module-protocol-native }
+ { name = libpipewire-module-client-node }
+ { name = libpipewire-module-adapter }
+ { name = libpipewire-module-spa-node-factory }
+ { name = libpipewire-module-link-factory }
+ { name = libpipewire-module-metadata }
+ { name = libpipewire-module-access args = { access.legacy = true } }
+]
+context.objects = [
+ { factory = spa-node-factory args = { factory.name = support.node.driver node.name = lab-driver priority.driver = 200000 } }
+ { factory = adapter args = { factory.name = support.null-audio-sink node.name = lab-target-a media.class = Audio/Sink audio.position = [ FL FR ] adapter.auto-port-config = { mode = dsp } } }
+ { factory = adapter args = { factory.name = support.null-audio-sink node.name = lab-target-b media.class = Audio/Sink audio.position = [ FL FR ] adapter.auto-port-config = { mode = dsp } } }
+]
+CONF
+cat > "$RUN/client.conf" <<'CONF'
+context.properties = { core.daemon = false }
+context.spa-libs = { support.* = support/libspa-support audio.convert.* = audioconvert/libspa-audioconvert }
+stream.properties = { adapter.auto-port-config = { mode = dsp } }
+context.modules = [
+ { name = libpipewire-module-protocol-native }
+ { name = libpipewire-module-client-node }
+ { name = libpipewire-module-adapter }
+ { name = libpipewire-combine-lab args = {
+    node.name = combine-lab-sink combine.mode = sink
+    combine.props = { audio.position = [ FL FR ] adapter.auto-port-config = { mode = dsp } }
+    stream.props = { audio.position = [ FL FR ] adapter.auto-port-config = { mode = dsp } }
+    stream.rules = [ { matches = [ { node.name = "~lab-target-.*" media.class = "Audio/Sink" } ] actions = { create-stream = {} } } ]
+ } }
+]
+CONF
+# Also prevent ordinary tools from loading desktop client drop-ins.
+mkdir -p "$XDG_CONFIG_HOME/pipewire"
+cat > "$XDG_CONFIG_HOME/pipewire/client.conf" <<'CONF'
+context.spa-libs = { support.* = support/libspa-support audio.convert.* = audioconvert/libspa-audioconvert }
+stream.properties = { adapter.auto-port-config = { mode = dsp } }
+context.modules = [ { name = libpipewire-module-protocol-native } { name = libpipewire-module-client-node } { name = libpipewire-module-adapter } { name = libpipewire-module-metadata } ]
+CONF
+pipewire -c "$RUN/daemon.conf" >"$EVID/daemon.log" 2>&1 & PIDS+=($!)
+for i in {1..100}; do [ -S "$PIPEWIRE_REMOTE" ] && break; kill -0 "${PIDS[0]}" || exit 1; sleep .1; done
+[ -S "$PIPEWIRE_REMOTE" ] || { echo 'daemon startup timeout' >&2; exit 1; }
+pipewire -c "$RUN/client.conf" >"$EVID/client.log" 2>&1 & PIDS+=($!)
+for i in {1..100}; do kill -0 "${PIDS[1]}" || { cat "$EVID/client.log"; exit 1; }; timeout 2 pw-link -o > "$EVID/outputs.txt" 2>/dev/null || :; grep -q 'output.combine-lab-sink' "$EVID/outputs.txt" && break; sleep .1; done
+timeout 2 pw-link -o > "$EVID/outputs.txt"; timeout 2 pw-link -i > "$EVID/inputs.txt"
+echo "Outputs:"; cat "$EVID/outputs.txt"; echo "Inputs:"; cat "$EVID/inputs.txt"
+for target in a b; do
+  for channel in FL FR; do
+    timeout 5 pw-link "output.combine-lab-sink_lab-target-$target:output_$channel" "lab-target-$target:playback_$channel"
+  done
+done
+timeout 20 tracy-capture -a 127.0.0.1 -p 8186 -f -s 8 -o "$EVID/combine-lab.tracy" >"$EVID/capture.log" 2>&1 & CAP=$!; PIDS+=($CAP)
+sleep 2
+kill -0 "$CAP" || { cat "$EVID/capture.log"; exit 1; }
+pw-cat -p --raw --target 0 --rate 48000 --channels 2 --format s16 -P '{ node.name = lab-player }' /dev/zero >"$EVID/player.log" 2>&1 & PLAYER=$!; PIDS+=($PLAYER)
+for i in {1..100}; do timeout 2 pw-link -o > "$EVID/outputs.txt" 2>/dev/null || :; grep -q 'lab-player:output_FL' "$EVID/outputs.txt" && break; kill -0 "$PLAYER" || { cat "$EVID/player.log"; exit 1; }; sleep .1; done
+for channel in FL FR; do timeout 5 pw-link "lab-player:output_$channel" "combine-lab-sink:playback_$channel"; done
+wait "$CAP"
+tracy-csvexport -u -f 'combine-lab' "$EVID/combine-lab.tracy" > "$EVID/zones-events.csv"
+for zone in combine_process target_queue_ok; do
+  count=$(grep -c "combine-lab.$zone" "$EVID/zones-events.csv" || :)
+  echo "$zone=$count"
+  [ "$count" -gt 0 ] || { echo "missing $zone" >&2; exit 1; }
+done
+echo "PASS: $EVID/combine-lab.tracy"

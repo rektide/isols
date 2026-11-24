@@ -1,0 +1,64 @@
+#!/bin/sh
+# Build the combine-lab instrumented PipeWire module into ignored scratch.
+#
+# Artifact: .test-agent/combine/build/libpipewire-combine-lab.so — PipeWire
+# 1.6.9 module-combine-stream.c, source-pinned by SHA256, plus the owned
+# Tracy instrumentation patch (audio/combine-lab/combine-lab.patch). The
+# module keeps the generic 1.6.9 export `pipewire__module_init`; uniqueness
+# comes from the .so filename and the renamed module info (`combine-lab`).
+#
+# Tracy client is compiled in statically (TRACY_STATIC) with:
+#   TRACY_ON_DEMAND     profiler attaches only when tracy-capture connects
+#   TRACY_NO_CALLSTACK  no callstacks collected
+#   TRACY_NO_BROADCAST / TRACY_NO_SAMPLING / TRACY_NO_SYSTEM_TRACING
+#                       no discovery, sampling or system tracing
+#   TRACY_ONLY_LOCALHOST listener bound to localhost only
+#   TRACY_PORT=8186     nondefault port, isolated from other Tracy clients
+#
+# Read-only outside: .test-agent/combine/ (ignored scratch).
+set -eu
+
+LAB_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$LAB_DIR/../.." && pwd)
+SCRATCH=$REPO_ROOT/.test-agent/combine
+BUILD=$SCRATCH/build
+
+PIN_URL=https://raw.githubusercontent.com/PipeWire/pipewire/1.6.9/src/modules/module-combine-stream.c
+PIN_SHA=9b0c876f14037516bff61463dca2ef19a62759bc628a70f1fdda00352509463d
+COMBINED_SHA=3b1c52cfa042a75465fde99be3da3ac6a010899b6d5dd9885784ba20fddf8fae
+
+TRACY_PUBLIC=/usr/local/src/tracy-git/repo/public
+PW_INC="-I/usr/include/pipewire-0.3 -I/usr/include/spa-0.2"
+TRACY_DEFS="-DTRACY_ENABLE -DTRACY_ON_DEMAND -DTRACY_NO_CALLSTACK -DTRACY_NO_BROADCAST -DTRACY_NO_SAMPLING -DTRACY_NO_SYSTEM_TRACING -DTRACY_ONLY_LOCALHOST -DTRACY_PORT=8186"
+
+[ "$(pkg-config --modversion libpipewire-0.3)" = 1.6.9 ] || {
+	echo 'PipeWire 1.6.9 development headers required' >&2; exit 1;
+}
+
+mkdir -p "$BUILD"
+
+# 1. pinned source: fetch only if absent; always verify the pin.
+if [ ! -f "$SCRATCH/module-combine-stream.c" ]; then
+	curl -fsSL -o "$SCRATCH/module-combine-stream.c" "$PIN_URL"
+fi
+printf '%s  %s\n' "$PIN_SHA" "$SCRATCH/module-combine-stream.c" | sha256sum -c - >/dev/null
+
+# 2. regenerate the instrumented source: pinned + owned patch. Fail loudly if
+# the result is not the recorded combined revision.
+patch -s -p1 -o "$BUILD/combine-lab.c" "$SCRATCH/module-combine-stream.c" \
+	< "$LAB_DIR/combine-lab.patch"
+printf '%s  %s\n' "$COMBINED_SHA" "$BUILD/combine-lab.c" | sha256sum -c - >/dev/null
+
+# 3. compile: public headers only (no config.h); static Tracy client.
+gcc -c -O2 -g -fPIC -std=gnu11 $PW_INC -I"$TRACY_PUBLIC" $TRACY_DEFS \
+	-o "$BUILD/combine-lab.o" "$BUILD/combine-lab.c"
+g++ -c -O2 -g -fPIC -std=gnu++17 -I"$TRACY_PUBLIC" $TRACY_DEFS -DTRACY_STATIC \
+	-o "$BUILD/tracy-client.o" "$TRACY_PUBLIC/TracyClient.cpp"
+g++ -shared -o "$BUILD/libpipewire-combine-lab.so" \
+	"$BUILD/combine-lab.o" "$BUILD/tracy-client.o" \
+	-lpipewire-0.3 -lm -lpthread -ldl
+
+# 4. verify the loadable export.
+nm -D "$BUILD/libpipewire-combine-lab.so" | grep -q ' T pipewire__module_init'
+
+echo "built $BUILD/libpipewire-combine-lab.so"

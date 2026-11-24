@@ -1,0 +1,16 @@
+#!/bin/sh
+# combine-lab test: provenance, build, isolated smoke with Tracy capture.
+#
+#  1. pinned source present + SHA256-verified (PipeWire 1.6.9 upstream file)
+#  2. owned patch regenerates the instrumented source deterministically
+#  3. module builds from public headers only and exports pipewire__module_init
+#  4. smoke runs a separate instrumented client on a private daemon and
+#     asserts callback and successful target-queue zones in the capture
+set -eu
+LAB_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+echo "test: build (verifies pin + patch + export)"
+"$LAB_DIR/bin/build"
+
+echo "test: smoke (disposable daemon + capture evidence)"
+"$LAB_DIR/bin/smoke"

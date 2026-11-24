@@ -1,0 +1,238 @@
+--- a/module-combine-stream.c
++++ b/module-combine-stream.c
+@@ -2,7 +2,8 @@
+ /* SPDX-FileCopyrightText: Copyright © 2023 Wim Taymans */
+ /* SPDX-License-Identifier: MIT */
+ 
+-#include "config.h"
++/* combine-lab: public-headers build — config.h deliberately omitted;
++ * PW_KEY_MODULE_VERSION below carries the pin literal instead (see README). */
+ 
+ #include <string.h>
+ #include <stdio.h>
+@@ -32,6 +33,9 @@
+ #include <pipewire/impl.h>
+ #include <pipewire/i18n.h>
+ 
++/* combine-lab: Tracy instrumentation (no-op unless TRACY_ENABLE is defined) */
++#include <tracy/TracyC.h>
++
+ /** \page page_module_combine_stream Combine Stream
+  *
+  * The combine stream can make:
+@@ -215,7 +219,7 @@
+  *\endcode
+  */
+ 
+-#define NAME "combine-stream"
++#define NAME "combine-lab"
+ 
+ PW_LOG_TOPIC_STATIC(mod_topic, "mod." NAME);
+ #define PW_LOG_TOPIC_DEFAULT mod_topic
+@@ -240,7 +244,7 @@
+ 	{ PW_KEY_MODULE_AUTHOR, "Wim Taymans <wim.taymans@gmail.com>" },
+ 	{ PW_KEY_MODULE_DESCRIPTION, "Combine multiple streams into a single stream" },
+ 	{ PW_KEY_MODULE_USAGE, MODULE_USAGE },
+-	{ PW_KEY_MODULE_VERSION, PACKAGE_VERSION },
++	{ PW_KEY_MODULE_VERSION, "1.6.9" },
+ };
+ 
+ struct impl {
+@@ -706,6 +710,8 @@
+ 
+ static void remove_stream(struct stream *s, bool destroy)
+ {
++	TracyCZoneN(labz, "combine-lab.target_destroy", true);
++
+ 	pw_log_debug("destroy stream %d", s->id);
+ 
+ 	pw_loop_locked(s->impl->data_loop, do_remove_stream, 0, NULL, 0, s);
+@@ -718,6 +724,7 @@
+ 	free(s->on_demand_id);
+ 	free(s->delaybuf);
+ 	free(s);
++	TracyCZoneEnd(labz);
+ }
+ 
+ static void destroy_stream(struct stream *s)
+@@ -764,6 +771,12 @@
+ 		enum pw_stream_state state, const char *error)
+ {
+ 	struct stream *s = d;
++
++	TracyCZoneN(labz, "combine-lab.target_state", true);
++	{
++		const char *labst = pw_stream_state_as_string(state);
++		TracyCZoneText(labz, labst, strlen(labst));
++	}
+ 	switch (state) {
+ 	case PW_STREAM_STATE_ERROR:
+ 	case PW_STREAM_STATE_UNCONNECTED:
+@@ -776,6 +789,7 @@
+ 	default:
+ 		break;
+ 	}
++	TracyCZoneEnd(labz);
+ }
+ 
+ static void stream_param_changed(void *d, uint32_t id, const struct spa_pod *param)
+@@ -832,6 +846,8 @@
+ 	enum pw_stream_flags flags;
+ 	enum pw_direction direction;
+ 
++	TracyCZoneN(labz, "combine-lab.target_create", true);
++
+ 	if (info->on_demand_id) {
+ 		node_name = info->on_demand_id;
+ 		pw_log_info("create on demand stream: %s", node_name);
+@@ -839,12 +855,16 @@
+ 		node_name = spa_dict_lookup(info->props, PW_KEY_NODE_NAME);
+ 		if (node_name == NULL)
+ 			node_name = spa_dict_lookup(info->props, PW_KEY_OBJECT_SERIAL);
+-		if (node_name == NULL)
++		if (node_name == NULL) {
++			TracyCZoneEnd(labz);
+ 			return -EIO;
++		}
+ 
+ 		pw_log_info("create stream for %d %s", info->id, node_name);
+ 	}
+ 
++	TracyCZoneText(labz, node_name, strlen(node_name));
++
+ 	s = calloc(1, sizeof(*s));
+ 	if (s == NULL)
+ 		goto error_errno;
+@@ -932,7 +952,7 @@
+ 			pw_properties_set(info->stream_props, PW_KEY_TARGET_OBJECT, node_name);
+ 	}
+ 
+-	s->stream = pw_stream_new(impl->core, "Combine stream", info->stream_props);
++	s->stream = pw_stream_new(impl->core, "Combine lab stream", info->stream_props);
+ 	info->stream_props = NULL;
+ 	if (s->stream == NULL)
+ 		goto error_errno;
+@@ -952,11 +972,13 @@
+ 
+ 	pw_loop_locked(impl->data_loop, do_add_stream, 0, NULL, 0, s);
+ 	update_delay(impl);
++	TracyCZoneEnd(labz);
+ 	return 0;
+ 
+ error_errno:
+ 	res = -errno;
+ error:
++	TracyCZoneEnd(labz);
+ 	if (s)
+ 		destroy_stream(s);
+ 	return res;
+@@ -1168,6 +1190,8 @@
+ 	struct stream *s;
+ 	bool delay_changed = false;
+ 
++	TracyCZoneN(labz, "combine-lab.combine_process", true);
++
+ 	in = NULL;
+ 	while (true) {
+ 		struct pw_buffer *t;
+@@ -1179,6 +1203,7 @@
+ 	}
+ 	if (in == NULL) {
+ 		pw_log_debug("%p: out of input buffers: %m", impl);
++		TracyCZoneEnd(labz);
+ 		return;
+ 	}
+ 
+@@ -1188,6 +1213,8 @@
+ 		if (s->stream == NULL)
+ 			continue;
+ 
++		TracyCZoneN(labt, "combine-lab.target_emit", true);
++
+ 		if (check_stream_delay(s))
+ 			delay_changed = true;
+ 
+@@ -1224,9 +1251,13 @@
+ 			dd->chunk->size = outsize;
+ 			dd->chunk->stride = stride;
+ 		}
+-		pw_stream_queue_buffer(s->stream, out);
++		if (pw_stream_queue_buffer(s->stream, out) == 0) {
++			TracyCZoneN(labq, "combine-lab.target_queue_ok", true);
++			TracyCZoneEnd(labq);
++		}
+ do_trigger:
+ 		pw_stream_trigger_process(s->stream);
++		TracyCZoneEnd(labt);
+ 	}
+ 	pw_stream_queue_buffer(impl->combine, in);
+ 
+@@ -1235,6 +1266,7 @@
+ 	 */
+ 	if (impl->latency_compensate && delay_changed)
+ 		pw_loop_signal_event(impl->main_loop, impl->update_delay_event);
++	TracyCZoneEnd(labz);
+ }
+ 
+ static void combine_output_process(void *d)
+@@ -1378,11 +1410,15 @@
+ 	enum pw_direction direction;
+ 	enum pw_stream_flags flags;
+ 
+-	impl->combine = pw_stream_new(impl->core, "Combine stream", impl->combine_props);
++	TracyCZoneN(labz, "combine-lab.combine_create", true);
++
++	impl->combine = pw_stream_new(impl->core, "Combine lab stream", impl->combine_props);
+ 	impl->combine_props = NULL;
+ 
+-	if (impl->combine == NULL)
++	if (impl->combine == NULL) {
++		TracyCZoneEnd(labz);
+ 		return -errno;
++	}
+ 
+ 	flags = PW_STREAM_FLAG_AUTOCONNECT |
+ 			PW_STREAM_FLAG_MAP_BUFFERS |
+@@ -1417,9 +1453,12 @@
+ 			SPA_PROP_latencyOffsetNsec, SPA_POD_Long(impl->latency_offset));
+ 
+ 	if ((res = pw_stream_connect(impl->combine,
+-			direction, PW_ID_ANY, flags, params, n_params)) < 0)
++			direction, PW_ID_ANY, flags, params, n_params)) < 0) {
++		TracyCZoneEnd(labz);
+ 		return res;
++	}
+ 
++	TracyCZoneEnd(labz);
+ 	return 0;
+ }
+ 
+@@ -1537,11 +1576,15 @@
+ 	int res;
+ 	struct spa_error_location loc = {};
+ 
++	TracyCZoneN(labz, "combine-lab.module_init", true);
++
+ 	PW_LOG_TOPIC_INIT(mod_topic);
+ 
+ 	impl = calloc(1, sizeof(struct impl));
+-	if (impl == NULL)
++	if (impl == NULL) {
++		TracyCZoneEnd(labz);
+ 		return -errno;
++	}
+ 
+ 	pw_log_debug("module %p: new %s", impl, args);
+ 	impl->module = module;
+@@ -1712,9 +1755,11 @@
+ 
+ 	pw_impl_module_update_properties(module, &SPA_DICT_INIT_ARRAY(module_props));
+ 
++	TracyCZoneEnd(labz);
+ 	return 0;
+ 
+ error:
+ 	impl_destroy(impl);
++	TracyCZoneEnd(labz);
+ 	return res;
+ }
