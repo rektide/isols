@@ -15,9 +15,7 @@ tracy = ["isols-tracing/tracy"]
 clap = { version = "4", features = ["derive"] }
 isols-tracing = { path = "../../observation/tracing" }
 pipewire-native = { path = "../../../pipewire-native-rs-node/pipewire" }
+pipewire-native-spa = { path = "../../../pipewire-native-rs-node/spa" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
-
-[dev-dependencies]
-pipewire-native-spa = { path = "../../../pipewire-native-rs-node/spa" }

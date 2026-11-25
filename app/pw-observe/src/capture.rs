@@ -1,7 +1,7 @@
-use super::{Args, report::Report, watch::Watch};
+use super::{Args, devices, report::Report, watch::Watch};
 use pipewire_native::{
     context::Context,
-    core::CoreEvents,
+    core::{Core, CoreEvents},
     main_loop::MainLoop,
     properties::Properties,
     proxy::{
@@ -33,6 +33,18 @@ fn step(ml: &MainLoop, errors: &Errors, deadline: Instant) -> io::Result<()> {
     errors.lock().unwrap().take().map_or(Ok(()), Err)
 }
 
+fn round_trip(ml: &MainLoop, core: &Core, errors: &Errors, done: &Mutex<Option<u32>>) -> io::Result<()> {
+    let seq = core.sync()?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while *done.lock().unwrap() != Some(seq) {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "PipeWire round trip timed out"));
+        }
+        step(ml, errors, deadline)?;
+    }
+    Ok(())
+}
+
 pub(super) fn run(args: Args) -> Result<(), Box<dyn Error>> {
     pipewire_native::init();
     let ml = MainLoop::new(&Properties::new()).ok_or("could not initialize the SPA main loop")?;
@@ -41,6 +53,38 @@ pub(super) fn run(args: Args) -> Result<(), Box<dyn Error>> {
     let context = Context::new(&ml, Properties::new())?;
     let core = context.connect(None)?;
     let registry = core.registry()?;
+    let error = Errors::default();
+    let core_error = error.clone();
+    let done = Arc::new(Mutex::new(None));
+    let received = done.clone();
+    let device_snapshot = args.devices;
+    core.add_listener(CoreEvents::new(
+        None,
+        Some(Box::new(move |id, seq| {
+            if id == 0 {
+                *received.lock().unwrap() = Some(seq);
+            }
+        })),
+        Some(Box::new(move |id, _, code, msg| {
+            // A snapshot can still report the other devices if one query fails.
+            if !device_snapshot || id == 0 {
+                *core_error.lock().unwrap() = Some(io::Error::other(format!("PipeWire object {id}: {msg} ({code})")));
+            }
+        })),
+    ));
+    let transport_error = error.clone();
+    core.proxy().add_listener(ProxyEvents {
+        error: Some(Box::new(move |_, code, msg| {
+            *transport_error.lock().unwrap() = Some(io::Error::other(format!("PipeWire transport: {msg} ({code})")));
+        })),
+        ..Default::default()
+    });
+    let sync = || round_trip(&ml, &core, &error, &done);
+    if args.devices {
+        devices::snapshot(&registry, args.node, sync, io::BufWriter::new(io::stdout()))?;
+        return Ok(());
+    }
+
     let advertised = Arc::new(Mutex::new(None));
     let found = advertised.clone();
     registry.add_listener(RegistryEvents {
@@ -51,37 +95,8 @@ pub(super) fn run(args: Args) -> Result<(), Box<dyn Error>> {
         })),
         ..Default::default()
     });
-    let error = Errors::default();
-    let core_error = error.clone();
-    let done = Arc::new(Mutex::new(None));
-    let received = done.clone();
-    core.add_listener(CoreEvents::new(
-        None,
-        Some(Box::new(move |id, seq| {
-            if id == 0 {
-                *received.lock().unwrap() = Some(seq);
-            }
-        })),
-        Some(Box::new(move |id, _, code, msg| {
-            *core_error.lock().unwrap() = Some(io::Error::other(format!("PipeWire object {id}: {msg} ({code})")));
-        })),
-    ));
-    let transport_error = error.clone();
-    core.proxy().add_listener(ProxyEvents {
-        error: Some(Box::new(move |_, code, msg| {
-            *transport_error.lock().unwrap() = Some(io::Error::other(format!("PipeWire transport: {msg} ({code})")));
-        })),
-        ..Default::default()
-    });
     // The registry round trip distinguishes a missing profiler from an idle graph.
-    let seq = core.sync()?;
-    let startup = Instant::now() + Duration::from_secs(3);
-    while *done.lock().unwrap() != Some(seq) {
-        if Instant::now() >= startup {
-            return Err("PipeWire registry handshake timed out".into());
-        }
-        step(&ml, &error, startup)?;
-    }
+    sync()?;
     let (id, version) = advertised
         .lock()
         .unwrap()

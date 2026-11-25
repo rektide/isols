@@ -1,11 +1,12 @@
 ---
 type: UsageGuide
 title: Watch combine and loopback over time
-description: Capture native PipeWire activations, read the wait and process intervals, and select a process tracing backend.
+description: Capture native PipeWire activations, read timing intervals, and inspect negotiated audio device formats.
 resource: /app/pw-observe/README.md
 status: experimental
 generated: { by: "model:openai/gpt-6.2-astra", at: 2026-11-24 }
 sources:
+  - { resource: "opencode://ses_deb3c408bffegbwNM54kKtkdHQ", title: "Read-only device-format snapshot from native PipeWire node parameters" }
   - { resource: "opencode://ses_df49096ebffePMRJpFSL1zRxHl", title: "Profiler consumer, real combine and loopback captures, Perfetto import and wire-82 Tracy attach" }
   - { resource: https://github.com/PipeWire/pipewire/blob/1.6.9/src/modules/module-profiler.c, title: "Source of graph clock, driver and follower measurement blocks" }
   - { resource: https://github.com/PipeWire/pipewire/blob/1.6.9/src/modules/module-combine-stream.c, title: "Upstream C sink fan-out, source mixing, delay compensation and stream management" }
@@ -53,6 +54,17 @@ jq -cs --slurpfile dump registry.json -f app/pw-observe/examples/branches.jq com
 ```
 
 The summary matches node ID and name and reports median wait/process in µs. `active_downstream_at_snapshot` describes visible links at snapshot time. Combine's internal fan-out isn't one of those links, and this join doesn't track a later hotplug.
+
+### Inspect device sample rate and bit depth
+
+```sh
+"$obs" --devices
+"$obs" --devices --node X-Fi | jq -c '{description, direction, format, bit_depth, rate_hz, channels}'
+```
+
+`--devices` is a one-shot JSONL snapshot, independent of the Profiler and `--watch`. It emits one `device_format` row per visible device-backed audio sink or source (a node with `device.id`, excluding virtual nodes). It defaults to all such nodes; `--node` narrows by literal node-name substring. No matches produce no rows. Use `node_id` and `node_name` to compare with graph timing from the same PipeWire remote; `object_serial` distinguishes node lifetimes when IDs are reused.
+
+`format`, `rate_hz`, and `channels` come from the node’s current raw-audio `Format` parameter, not its `EnumFormat` capabilities, the graph rate, or the playback application's input format. Unavailable values are `null`, for example when a suspended node has no format. `bit_depth` describes the negotiated sample encoding: `S24_32LE` reports **24**, despite its 32-bit container; `F32LE` reports **32-bit float**, not 32 bits of integer precision. This is not a measurement of converter resolution or a guarantee of the hardware's wire format.
 
 ### Read a sample
 
