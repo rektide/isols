@@ -33,12 +33,14 @@ When you hear it, use a second terminal (or bind the absolute `mark` command to 
 
 ```sh
 ~/src/isols/app/pw-observe/bin/combine-watch mark 'right speaker slipped during build'
-~/src/isols/app/pw-observe/bin/combine-watch around
+~/src/isols/app/pw-observe/bin/combine-watch show
 ```
 
-`around` shows entries up to 30 seconds on either side of the **latest mark this boot**. Run it again after 30 seconds for the following context. `recent '20 minutes ago'` shows a wider window. The marker includes the host's one-minute load average and CPU `some avg10` pressure (percent of time with runnable tasks waiting for CPU over the last 10 seconds). These are system-level context, not a measure of audio-thread load. The native profiler supplies the graph timing. A retrospective mark includes human reaction time; use it to compare a cluster of events, not to identify a single audio sample.
+`show` displays entries from **60 seconds before to 10 seconds after the latest mark this boot**. Run it again after 10 seconds to include the complete following context. Change the two sides independently, in seconds: `"$w" show --before 180 --after 30`. To inspect a recent window without a mark, use `"$w" show --now --before 180`; the same 10-second after default applies, though future entries aren't available yet. Both modes show PipeWire daemon messages, observer records and heard marks from the current boot.
 
-`start` uses a transient user unit, `isols-combine-watch.service`, on the default desktop graph. It retries on observer/daemon failure and survives closing the terminal; run `start` again after login if the user manager has stopped. `status` and `stop` operate only on this unit. PipeWire, the observer and marks share the user journal's retention policy. No tracing collector, C module installation, or live audio configuration change is needed. `devices`, `resyncs`, `mark`, `recent`, `around` and `follow` can also be used **without** the profiler or the sibling Rust checkout. If you want essentially no extra collection cost, just use `mark` and `around` with the existing journal.
+The marker includes the host's one-minute load average and CPU `some avg10` pressure (percent of time with runnable tasks waiting for CPU over the last 10 seconds). These are system-level context, not a measure of audio-thread load. The native profiler supplies the graph timing. A retrospective mark includes human reaction time; use it to compare a cluster of events, not to identify a single audio sample.
+
+`start` uses a transient user unit, `isols-combine-watch.service`, on the default desktop graph. It retries on observer/daemon failure and survives closing the terminal; run `start` again after login if the user manager has stopped. `status` and `stop` operate only on this unit. PipeWire, the observer and marks share the user journal's retention policy. No tracing collector, C module installation, or live audio configuration change is needed. `devices`, `resyncs`, `mark`, `show` and `follow` can also be used **without** the profiler or the sibling Rust checkout. If you want essentially no extra collection cost, just use `mark` and `show` with the existing journal.
 
 ## Which component readjusted?
 
