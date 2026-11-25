@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-22
 sources:
+  - resource: "opencode://ses_deb3c408bffegbwNM54kKtkdHQ"
+    title: PipeWire device snapshot and compact ALSA PCM modes in the USB tree
   - resource: "opencode://ses_df49096ebffePMRJpFSL1zRxHl"
     title: Native PipeWire graph timeline, combine experiments and selectable tracing backends
   - resource: "opencode://ses_df84e141bffejswl01jphpsuEb"
@@ -85,6 +87,12 @@ A hub row describes two things: its own translators in brackets, and the link to
 For bulk, `isols links` answers a per-packet question: **how long would just the payload of one full packet take on this link?** On a 480 Mb/s link, a 512-byte packet gives `512 × 8 / 480 ≈ 8.53 µs`. This lower bound excludes protocol overhead, link encoding, retries, and waiting. The descriptor says nothing about how often packets are sent. In link JSONL, `bulk_endpoints[].payload_us_per_max_packet` has units of µs per full packet; periodic totals have units of µs per **millisecond**. Do not add the two.
 
 Consider a USB audio output at `1-3`: its selected full-speed endpoint asks for up to **582 bytes every 1 ms**. Sending those bytes at 12 Mb/s takes 388 µs before overhead. Linux’s USB 2 timing model estimates **461 µs per 1,000 µs frame**, or **46% of that link’s time**, for the OUT transaction at maximum payload. Playing silence needn’t release any of that commitment. And the Bluetooth dongle at `1-1.4` contributes nothing to *that link*: its path goes through root port 1, not root port 3.
+
+### Read the current USB audio mode
+
+The human tree adds a device badge such as `[PCM 44.1kHz/24b out]` for configured USB audio streams. `out` is playback and `in` is capture; different modes are listed separately. `24b` is the nominal integer PCM depth even if the samples occupy a 32-bit container; `32f` means 32-bit float, and `?b` means the format doesn't give a known PCM depth. The badge doesn't imply that audio is playing: a sound server can hold the device configured while idle. Use `--no-audio` to hide the badges or `isols endpoints` for full PCM details.
+
+[`isols-alsa`](audio/linux/src/lib.rs) reads `rate` and `format` from `/proc/asound/cardN/pcmD{p,c}/subK/hw_params`. It finds the USB port by matching `cardN/usbbus` against the `busnum` and `devnum` attributes under `/sys/bus/usb/devices`. The badge describes the ALSA hardware stream, not the converter's effective precision or the PipeWire graph rate. Closed or unconfigured substreams don't get a badge.
 
 ## What repeats, and how often?
 

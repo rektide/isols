@@ -68,7 +68,7 @@ mod width;
 pub use cards::{UsbCard, card_index, parse_usbbus, usb_cards};
 pub use hw_params::{Direction, HwParams, PcmDir, Substream, parse_hw_params, parse_pcm_name, pcm_dirs, read_hw_params, substreams};
 pub use usb::{NodeIndex, node_index};
-pub use width::{nominal_bytes_per_ms, physical_width_bytes};
+pub use width::{format_bit_depth, nominal_bytes_per_ms, physical_width_bytes};
 
 use std::io;
 use std::path::Path;

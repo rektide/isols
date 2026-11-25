@@ -74,13 +74,12 @@ impl Bus {
         }
     }
     fn invoke(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_isols"))
-            .arg("--sysfs")
-            .arg(&self.0)
-            .arg("--no-audio")
-            .args(args)
-            .output()
-            .unwrap()
+        self.command().arg("--no-audio").args(args).output().unwrap()
+    }
+    fn command(&self) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_isols"));
+        cmd.arg("--sysfs").arg(&self.0).arg("--asound").arg(self.0.join("asound"));
+        cmd
     }
     fn rows(&self, args: &[&str]) -> Vec<Value> {
         let mut flags = vec!["--format", "jsonl"];
@@ -108,6 +107,36 @@ fn endpoint_jsonl_is_active_demand() {
     assert_eq!(ep["bytes"], 582);
     assert_eq!(ep["interval_us"], 1000);
     assert_eq!(ep["direction"], "OUT");
+}
+
+#[test]
+fn human_tree_labels_configured_pcm_on_its_usb_port() {
+    let bus = Bus::new();
+    bus.attrs("1-3", &[("busnum", "1"), ("devnum", "42")]);
+    bus.attrs("asound/card7", &[("usbbus", "001/042\n")]);
+    for (pcm, format, rate) in [
+        ("pcm0p/sub0", "S24_LE", 44_100),
+        ("pcm0p/sub1", "S24_3LE", 44_100),
+        ("pcm1p/sub0", "S24_3LE", 48_000),
+        ("pcm0c/sub0", "FLOAT_LE", 48_000),
+        ("pcm2c/sub0", "IEC958_SUBFRAME_LE", 96_000),
+    ] {
+        let params = format!("format: {format}\nchannels: 2\nrate: {rate} ({rate}/1)\n");
+        bus.attrs(&format!("asound/card7/{pcm}"), &[("hw_params", &params)]);
+    }
+    bus.attrs("asound/card7/pcm1c/sub0", &[("hw_params", "closed\n")]);
+
+    let tree = |args: &[&str]| {
+        let out = bus.command().args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let text = tree(&[]);
+    let dac = text.lines().find(|l| l.contains("Example DAC")).unwrap();
+    assert!(dac.contains("[PCM 48kHz/32f in · 96kHz/?b in · 44.1kHz/24b out · 48kHz/24b out]"), "{dac}");
+    assert_eq!(text.matches("[PCM ").count(), 1);
+    assert!(!tree(&["tree", "--no-audio"]).contains("[PCM "));
+    assert_eq!(tree(&["tree", "--format", "jsonl"]), tree(&["tree", "--format", "jsonl", "--no-audio"]));
 }
 
 #[test]

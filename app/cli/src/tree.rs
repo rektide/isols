@@ -2,6 +2,7 @@ use crate::{
     output::{Output, literal},
     tree_tt::Badges,
 };
+use isols_alsa::{Stream, format_bit_depth};
 use isols_budget::{Basis, Link};
 use isols_usb::{Device, Kind, Snapshot};
 use serde::Serialize;
@@ -246,10 +247,34 @@ fn empty_label(ports: Option<&[u8]>) -> String {
     }
 }
 
+fn pcm_modes(streams: &[Stream]) -> BTreeMap<&str, String> {
+    let mut by_path = BTreeMap::<_, BTreeSet<_>>::new();
+    for s in streams.iter().filter(|s| s.rate_hz > 0) {
+        let direction = if s.direction == "playback" { "out" } else { "in" };
+        let depth = format_bit_depth(&s.format);
+        let float = depth.is_some() && s.format.starts_with("FLOAT");
+        by_path.entry(s.path.as_str()).or_default().insert((direction, s.rate_hz, depth, float));
+    }
+    by_path
+        .into_iter()
+        .map(|(path, modes)| {
+            let labels: Vec<_> = modes
+                .into_iter()
+                .map(|(direction, hz, depth, float)| {
+                    let bits = depth.map_or_else(|| "?b".to_owned(), |bits| format!("{bits}{}", if float { "f" } else { "b" }));
+                    format!("{}kHz/{bits} {direction}", f64::from(hz) / 1000.0)
+                })
+                .collect();
+            (path, format!("  [PCM {}]", labels.join(" · ")))
+        })
+        .collect()
+}
+
 pub fn show(
     out: &mut Output<'_>,
     usb: &Snapshot,
     links: &[Link],
+    streams: &[Stream],
     badges: Option<&Badges>,
     opt: Options,
     pci: &BTreeMap<String, isols_linux::pci::PciController>,
@@ -278,6 +303,7 @@ pub fn show(
         });
     }
     let links: BTreeMap<_, _> = links.iter().map(|l| (l.path.as_str(), l)).collect();
+    let modes = pcm_modes(streams);
     for group in groups {
         let pairs = port_pairs(usb, &group, opt);
         let name = group.id.and_then(|id| Path::new(id).file_name()?.to_str());
@@ -389,6 +415,9 @@ pub fn show(
                     line.push_str(path);
                     if let Some(d) = device {
                         line.push_str(&format!("  {}  {}", literal(d.product.as_deref().unwrap_or("(unnamed)")), speed(d)));
+                        if let Some(mode) = modes.get(path) {
+                            line.push_str(mode);
+                        }
                     } else {
                         line.push_str(" [not observed]");
                     }

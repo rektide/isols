@@ -36,6 +36,22 @@ pub fn physical_width_bytes(format: &str) -> Option<u64> {
     }
 }
 
+/// Nominal bits per sample in a linear PCM format, not its container width
+/// or the converter's effective resolution. For float, this is the full
+/// encoding width. Encoded and unrecognized formats return [`None`].
+pub fn format_bit_depth(format: &str) -> Option<u8> {
+    match format {
+        "S8" | "U8" => Some(8),
+        "S16_LE" | "S16_BE" | "U16_LE" | "U16_BE" => Some(16),
+        "S18_3LE" | "S18_3BE" | "U18_3LE" | "U18_3BE" => Some(18),
+        "S20_LE" | "S20_BE" | "U20_LE" | "U20_BE" | "S20_3LE" | "S20_3BE" | "U20_3LE" | "U20_3BE" => Some(20),
+        "S24_LE" | "S24_BE" | "U24_LE" | "U24_BE" | "S24_3LE" | "S24_3BE" | "U24_3LE" | "U24_3BE" => Some(24),
+        "S32_LE" | "S32_BE" | "U32_LE" | "U32_BE" | "FLOAT_LE" | "FLOAT_BE" => Some(32),
+        "FLOAT64_LE" | "FLOAT64_BE" => Some(64),
+        _ => None,
+    }
+}
+
 /// Nominal PCM bytes per millisecond for a configured stream:
 /// `rate_hz × channels × [`physical_width_bytes`] ÷ 1000`.
 ///
@@ -50,6 +66,16 @@ pub fn nominal_bytes_per_ms(rate_hz: u32, channels: u32, format: &str) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn depth_uses_the_encoding_not_its_container() {
+        assert_eq!(format_bit_depth("S24_LE"), Some(24));
+        assert_eq!(format_bit_depth("S24_3LE"), Some(24));
+        assert_eq!(format_bit_depth("S20_3BE"), Some(20));
+        assert_eq!(format_bit_depth("FLOAT_LE"), Some(32));
+        assert_eq!(format_bit_depth("DSD_U32_BE"), None);
+        assert_eq!(format_bit_depth("IEC958_SUBFRAME_LE"), None);
+    }
 
     #[test]
     fn widths_follow_transport_subslots() {

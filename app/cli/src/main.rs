@@ -159,7 +159,12 @@ impl Cli {
             }
             return Ok(());
         }
-        let mut sample = self.sample(matches!(view, View::Endpoints { only: None } | View::Explain { .. }))?;
+        let audio = match view {
+            View::Tree { .. } => self.format == Format::Human,
+            View::Endpoints { only: None } | View::Explain { .. } => true,
+            _ => false,
+        };
+        let mut sample = self.sample(audio)?;
         for msg in &sample.usb.warnings {
             out.warning(msg)?;
         }
@@ -187,6 +192,7 @@ impl Cli {
                     &mut out,
                     &sample.usb,
                     &links,
+                    &sample.streams,
                     badges.as_ref(),
                     tree::Options {
                         only: kind,
