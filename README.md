@@ -11,7 +11,7 @@ sources:
   - resource: "opencode://ses_dde85c69effeEhytWF6f2yb2Il"
     title: Default and configurable ISO and INT display thresholds in the USB tree
   - resource: "opencode://ses_deb3c408bffegbwNM54kKtkdHQ"
-    title: PipeWire device formats, compact ALSA PCM modes, and comparing USB ports for bulk devices
+    title: PipeWire device formats, ALSA PCM modes, and USB link and controller sharing for bulk devices
   - resource: "opencode://ses_df49096ebffePMRJpFSL1zRxHl"
     title: Native PipeWire graph timeline, combine experiments and selectable tracing backends
   - resource: "opencode://ses_df84e141bffejswl01jphpsuEb"
@@ -64,7 +64,13 @@ for view in tree explain watch; do ln -s isols "isols-$view"; done
 ./isols-watch --interval-ms 500  # same as ./isols watch --interval-ms 500
 ```
 
-Use paths from **your** tree for `explain`. Each controller can own several logical root hubs, including separate USB 2 and SuperSpeed buses, and each root hub can have multiple ports. Controller grouping is useful for orientation; the time estimate belongs to a link, not the whole controller. Distinct ports can still face shared controller scheduling limits. Link estimates are averages of selected maximum demand. They do not measure actual traffic or establish admission headroom.
+Use paths from **your** tree for `explain`. Link estimates are averages of selected maximum demand. They do not measure actual traffic or establish admission headroom.
+
+### Reading controller ownership in the tree
+
+`usb1  480M  …  [10 root ports on 0000:02:00.0]` means that `1-1` through `1-10` all belong to **one** host controller. The count is the root hub's total, not the number of occupied ports, visible rows, or accessible sockets. A controller can own more than one logical root hub: on the example host, `usb2` is the SuperSpeed side of the same controller as `usb1`.
+
+Two different root ports use separate USB links but can still compete for controller or host bandwidth. Two devices under the same downstream hub also share that hub's uplink. When sysfs exposes the controller's current PCIe link rate and width, the tree prints both (for example, `[reported PCIe link: 8 GT/s ×4]`). Those are kernel-reported link parameters, not a throughput measurement or a map of every shared host bottleneck.
 
 ### Reading endpoint types and directions in the tree
 
@@ -96,7 +102,7 @@ Consider a USB audio output at `1-3`: its selected full-speed endpoint asks for 
 
 ### Which port should I use for a flash drive?
 
-Use `isols tree` to pick candidate paths, then compare them against a device whose link you want to avoid, or against another candidate. `share` accepts occupied and vacant logical ports; it doesn't need the flash drive plugged in and doesn't rely on endpoint activity.
+Start with `isols tree`. To avoid a shared hub uplink, look for another root port or controller; to avoid sharing a USB controller, look under a different `Controller` heading. For a specific comparison, `isols share` accepts occupied and vacant logical ports without plugging the flash drive in.
 
 ```sh
 isols share 3-3.4.1 3-3.4.2 3-1 4-2 2-2

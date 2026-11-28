@@ -33,12 +33,20 @@ struct Group<'a> {
 }
 
 #[derive(Serialize)]
+struct PcieLink {
+    speed_gt_s: f64,
+    width: u32,
+}
+
+#[derive(Serialize)]
 struct Controller<'a> {
     id: Option<&'a str>,
     name: Option<&'a str>,
     pci_id: Option<&'a str>,
     vendor: Option<&'a str>,
     product: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pcie_link: Option<PcieLink>,
     root_hubs: Vec<String>,
     #[serde(skip_serializing_if = "<[(&str, &str)]>::is_empty")]
     port_pairs: &'a [(&'a str, &'a str)],
@@ -252,6 +260,20 @@ fn empty_label(ports: Option<&[u8]>) -> String {
     }
 }
 
+/// The total number of root ports Linux reports (maxchild), shown for every
+/// observed root regardless of filters, with the controller that backs the
+/// bus — so sibling roots naming one controller are visibly one host.
+fn root_ports_label(root: Option<&Device>, controller: Option<&str>) -> String {
+    let Some(n) = root.and_then(|d| d.max_ports).filter(|n| *n > 0) else {
+        return String::new();
+    };
+    let ports = if n == 1 { "1 root port".to_owned() } else { format!("{n} root ports") };
+    match controller.map(Path::new).and_then(|path| path.file_name()).and_then(|name| name.to_str()) {
+        Some(name) => format!("  [{ports} on {}]", literal(name)),
+        None => format!("  [{ports}; controller unknown]"),
+    }
+}
+
 fn pcm_modes(streams: &[Stream]) -> BTreeMap<&str, String> {
     let mut by_path = BTreeMap::<_, BTreeSet<_>>::new();
     for s in streams.iter().filter(|s| s.rate_hz > 0) {
@@ -317,6 +339,9 @@ pub fn show(
         let vendor = info.and_then(|i| i.vendor.as_deref());
         let product = info.and_then(|i| i.product.as_deref());
         let pci_id = info.map(|i| i.pci_id.as_str());
+        let pcie = info.and_then(|i| i.pcie_link).map(|link| PcieLink { speed_gt_s: link.speed_gt_s, width: link.width });
+        let pcie_label =
+            pcie.as_ref().map(|link| format!("  [reported PCIe link: {} GT/s ×{}]", link.speed_gt_s, link.width));
         out.row(
             "controller",
             Controller {
@@ -325,6 +350,7 @@ pub fn show(
                 pci_id,
                 vendor,
                 product,
+                pcie_link: pcie,
                 root_hubs,
                 port_pairs: &pairs,
             },
@@ -346,6 +372,11 @@ pub fn show(
                 }
                 if group.buses.is_empty() {
                     line.push_str("  [no root hubs]");
+                }
+                if let Some(label) = &pcie_label {
+                    // "reported": Linux's sysfs view of the uplink, not a
+                    // verified physical property or a bottleneck claim.
+                    line.push_str(label);
                 }
                 if !pairs.is_empty() {
                     line.push_str("\n   Port pairs (kernel): ");
@@ -371,11 +402,12 @@ pub fn show(
                 },
                 || {
                     format!(
-                        "{}{root}  {}{}{}",
+                        "{}{root}  {}{}{}{}",
                         branch(last_bus),
                         nodes.root.map_or_else(|| "[not observed]".into(), speed),
                         if nodes.ports.is_empty() && vacant.is_none() { "  [empty]" } else { "" },
-                        empty_label(vacant.as_deref())
+                        empty_label(vacant.as_deref()),
+                        root_ports_label(nodes.root, group.id),
                     )
                 },
             )?;
