@@ -1,6 +1,7 @@
 mod filter;
 mod output;
 mod report;
+mod sharing;
 mod tree;
 mod tree_tt;
 mod watch;
@@ -67,6 +68,13 @@ impl From<TransferKind> for Kind {
 enum View {
     /// Rank physical links by estimated periodic time.
     Links,
+    /// Compare shared USB links between occupied or vacant ports (use paths from the tree).
+    Share {
+        #[arg(value_name = "REFERENCE")]
+        reference: String,
+        #[arg(required = true, value_name = "PORT")]
+        ports: Vec<String>,
+    },
     /// Show per-link demand on the USB topology (default human view).
     Tree {
         /// Show only routes for this transfer kind, keeping incomplete devices visible.
@@ -170,6 +178,7 @@ impl Cli {
         }
         match view {
             View::Links => report::links(&mut out, &sample.usb)?,
+            View::Share { reference, ports } => sharing::show(&mut out, &sample.usb, reference, ports)?,
             View::Tree {
                 only,
                 count,

@@ -363,6 +363,65 @@ fn port_pairs_use_reported_peers_even_with_different_numbers_or_no_device() {
 }
 
 #[test]
+fn share_compares_vacant_ports_without_conflating_roots_controllers_and_connectors() {
+    let sys = Sysfs::new();
+    sys.root_hub("usb1", Some("0000:02:00.0"), "480");
+    sys.root_hub("usb2", Some("0000:02:00.0"), "10000");
+    sys.root_hub("usb3", Some("0000:0b:00.3"), "480");
+    sys.hub("1-3", "USB 2 hub", "480", "02");
+    sys.hub("1-3.2", "Nested hub", "480", "02");
+    sys.audio("1-3.2.1", "0126");
+    sys.peripheral("1-3.2.3", "Reader", &[("81", "02", "0040", "00")]);
+    sys.root_hub_status("1");
+    sys.root_hub_status("2");
+    let index = sys.0.join("devices");
+    let a = index.join("1-0:1.0/usb1-port3");
+    let b = index.join("2-0:1.0/usb2-port1");
+    fs::create_dir_all(&a).unwrap();
+    fs::create_dir_all(&b).unwrap();
+    symlink(&b, a.join("peer")).unwrap();
+    symlink(&a, b.join("peer")).unwrap();
+
+    let rows = sys.rows(&["share", "1-3.2.1", "1-3.2.2", "1-3.2.3", "1-4", "2-1", "3-1", "--format", "jsonl"]);
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    let data: Vec<_> = rows.iter().map(|row| {
+        assert_eq!(row["type"], "port_sharing");
+        &row["data"]
+    }).collect();
+    assert_eq!(data[0]["candidate"]["occupied"], false);
+    assert_eq!(data[0]["candidate"]["observed_ceiling_mbps"], 480.0);
+    assert_eq!(data[0]["shared_links"], serde_json::json!([
+        {"path": "1-3", "speed_mbps": 480.0}, {"path": "1-3.2", "speed_mbps": 480.0}
+    ]));
+    assert_eq!(data[1]["candidate"]["product"], "Reader");
+    assert_eq!(data[0]["shared_links"], data[1]["shared_links"]);
+    assert!(data[2..].iter().all(|d| d["shared_links"].as_array().unwrap().is_empty()));
+    assert_eq!(data[2]["same_controller"], true);
+    assert_eq!(data[3]["same_controller"], true);
+    assert_eq!(data[3]["candidate"]["peer"], "1-3");
+    assert_eq!(data[3]["candidate"]["peer_occupied"], true);
+    assert_eq!(data[4]["same_controller"], false);
+    let human = sys.run(&["share", "1-3.2.1", "1-3.2.2", "1-4"]);
+    assert!(human.contains("shared USB links: 1-3 (480 Mb/s), 1-3.2 (480 Mb/s)"), "{human}");
+    assert!(human.contains("no shared USB link; same controller"), "{human}");
+}
+
+#[test]
+fn share_rejects_nonexistent_or_incomplete_routes() {
+    let sys = Sysfs::new();
+    sys.root_hub("usb1", None, "480");
+    sys.audio("1-3.2", "0126"); // Missing parent hub; the root port is not reliably vacant.
+    sys.audio("1-4", "0126");
+    for (port, reason) in [("1-3", "missing"), ("1-3.2", "missing"), ("1-4.1", "out of range"), ("1-13", "out of range"), ("01-5", "canonical")] {
+        let out = sys.command().args(["share", "1-4", port]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && stderr.contains(reason), "{port}: {stderr}");
+    }
+    let text = sys.run(&["share", "1-4", "1-5"]);
+    assert!(text.contains("no shared USB link; controller relationship unknown"), "{text}");
+}
+
+#[test]
 fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     let sys = Sysfs::topology();
     let tree = sys.run(&[]);

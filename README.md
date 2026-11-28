@@ -9,7 +9,7 @@ generated:
   at: 2026-11-22
 sources:
   - resource: "opencode://ses_deb3c408bffegbwNM54kKtkdHQ"
-    title: PipeWire device snapshot and compact ALSA PCM modes in the USB tree
+    title: PipeWire device formats, compact ALSA PCM modes, and comparing USB ports for bulk devices
   - resource: "opencode://ses_df49096ebffePMRJpFSL1zRxHl"
     title: Native PipeWire graph timeline, combine experiments and selectable tracing backends
   - resource: "opencode://ses_df84e141bffejswl01jphpsuEb"
@@ -46,6 +46,7 @@ cargo run --release -- tree --only bulk          # trace bulk endpoints, includi
 cargo run --release -- endpoints --only bulk     # address, direction and maximum packet size
 cargo run --release -- links                     # rank links by average modeled commitment
 cargo run --release -- endpoints --format jsonl  # selected ceilings and active PCM formats
+cargo run --release -- share 3-3.4.1 3-3.4.2 3-1  # compare routes before plugging in a flash drive
 cargo run --release -- explain 1-3 --if-moved-to 1-1.2
 cargo run --release -- watch --interval-ms 500   # changes only, after initial state
 ```
@@ -87,6 +88,18 @@ A hub row describes two things: its own translators in brackets, and the link to
 For bulk, `isols links` answers a per-packet question: **how long would just the payload of one full packet take on this link?** On a 480 Mb/s link, a 512-byte packet gives `512 × 8 / 480 ≈ 8.53 µs`. This lower bound excludes protocol overhead, link encoding, retries, and waiting. The descriptor says nothing about how often packets are sent. In link JSONL, `bulk_endpoints[].payload_us_per_max_packet` has units of µs per full packet; periodic totals have units of µs per **millisecond**. Do not add the two.
 
 Consider a USB audio output at `1-3`: its selected full-speed endpoint asks for up to **582 bytes every 1 ms**. Sending those bytes at 12 Mb/s takes 388 µs before overhead. Linux’s USB 2 timing model estimates **461 µs per 1,000 µs frame**, or **46% of that link’s time**, for the OUT transaction at maximum payload. Playing silence needn’t release any of that commitment. And the Bluetooth dongle at `1-1.4` contributes nothing to *that link*: its path goes through root port 1, not root port 3.
+
+### Which port should I use for a flash drive?
+
+Use `isols tree` to pick candidate paths, then compare them against a device whose link you want to avoid, or against another candidate. `share` accepts occupied and vacant logical ports; it doesn't need the flash drive plugged in and doesn't rely on endpoint activity.
+
+```sh
+isols share 3-3.4.1 3-3.4.2 3-1 4-2 2-2
+```
+
+On the example host, `3-3.4.2` shares the `3-3` and `3-3.4` hub uplinks with the X-Fi at `3-3.4.1`. `3-1` and `4-2` don't share a USB link with it but are on the same controller. `2-2` is on a different controller. For a USB 3 stick, prefer a separate SuperSpeed route if you want both speed and less contention. Check the reported connector peer: the USB 2 and SuperSpeed sides of one socket aren't two places to plug in devices. If the peer is occupied, don't assume the socket is free just because the logical port is vacant. Note which path the stick actually takes after plugging it in.
+
+The observed link-rate ceiling is the slowest known rate on that route, including the root hub's advertised rate. It is not a throughput forecast or a negotiated speed for a vacant port. “No shared USB link” does not rule out shared controller or upstream host resources. Use `--format jsonl` for a `port_sharing` record per comparison.
 
 ### Read the current USB audio mode
 
@@ -157,6 +170,7 @@ This gives `watch` a concrete test: switching the FiiO from 48 to 96 kHz at 24-b
 | --- | --- |
 | `isols links` | Which endpoints cross each link? Links are ranked by periodic demand; bulk entries show a payload-only bound per full packet. |
 | `isols tree` | Which controllers, root hubs, ports, and translators carry the traffic? |
+| `isols share REFERENCE PORT...` | Which candidate ports share USB links or a controller with the reference? |
 | `isols explain PATH --if-moved-to PORT` | For the same endpoint setting, which links and translators would gain or lose that demand? Label predictions and unknowns. |
 | `isols endpoints` | Which interface, alternate setting, endpoint address, and direction account for each periodic commitment or bulk maximum packet size? |
 | `isols watch` | What changed when a stream started, a headset switched modes, or a device disappeared? |
