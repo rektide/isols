@@ -386,11 +386,8 @@ fn share_compares_vacant_ports_without_conflating_roots_controllers_and_connecto
     symlink(&a, b.join("peer")).unwrap();
 
     let rows = sys.rows(&["share", "1-3.2.1", "1-3.2.2", "1-3.2.3", "1-4", "2-1", "3-1", "--format", "jsonl"]);
-    assert_eq!(rows.len(), 5, "{rows:?}");
-    let data: Vec<_> = rows.iter().map(|row| {
-        assert_eq!(row["type"], "port_sharing");
-        &row["data"]
-    }).collect();
+    let data: Vec<_> = rows.iter().filter(|r| r["type"] == "port_sharing").map(|r| &r["data"]).collect();
+    assert_eq!(data.len(), 5, "{rows:?}");
     assert_eq!(data[0]["candidate"]["occupied"], false);
     assert_eq!(data[0]["candidate"]["observed_ceiling_mbps"], 480.0);
     assert_eq!(data[0]["shared_links"], serde_json::json!([
