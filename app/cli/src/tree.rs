@@ -16,6 +16,7 @@ use std::{
 pub struct Options {
     pub hide_empty: bool,
     pub only: Option<Kind>,
+    pub threshold_pct: [f64; 2], // ISO, INT
     pub count: bool,
     pub breakdown: bool,
 }
@@ -120,8 +121,12 @@ struct Demand {
 }
 
 impl Demand {
-    fn render(&self, opt: Options) -> Option<String> {
+    fn render(&self, min_pct: f64, opt: Options) -> Option<String> {
         let total = self.modeled + self.payload;
+        // Compare the directional sum before rounding or splitting its components.
+        if !self.unknown && (total == 0.0 || total / 10.0 < min_pct) {
+            return None;
+        }
         let mut items = Vec::new();
         if opt.breakdown {
             if self.modeled > 0.0 {
@@ -175,7 +180,7 @@ fn link_demand(link: &Link, opt: Options) -> String {
             .enumerate()
             .filter_map(|(dir, label)| {
                 let value = if i < 2 {
-                    periodic[i][dir].render(opt)
+                    periodic[i][dir].render(opt.threshold_pct[i], opt)
                 } else {
                     (bulk[dir] > 0).then(|| bulk[dir].to_string())
                 };

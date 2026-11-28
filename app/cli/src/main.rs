@@ -64,6 +64,18 @@ impl From<TransferKind> for Kind {
     }
 }
 
+const DEFAULT_THRESHOLD_PCT: f64 = 1.0;
+
+fn threshold_pct(value: &str) -> Result<f64, &'static str> {
+    value
+        .strip_suffix('%')
+        .unwrap_or(value)
+        .parse::<f64>()
+        .ok()
+        .filter(|pct| pct.is_finite() && *pct >= 0.0)
+        .ok_or("expected a finite, non-negative percentage (e.g. 0.5 or 0.5%)")
+}
+
 #[derive(Subcommand)]
 enum View {
     /// Rank physical links by estimated periodic time.
@@ -80,6 +92,12 @@ enum View {
         /// Show only routes for this transfer kind, keeping incomplete devices visible.
         #[arg(long, value_enum)]
         only: Option<TransferKind>,
+        /// Minimum ISO percentage of link time per direction in the human tree (0 shows all nonzero values).
+        #[arg(long, value_name = "PCT", default_value_t = DEFAULT_THRESHOLD_PCT, value_parser = threshold_pct)]
+        iso_threshold: f64,
+        /// Minimum INT percentage of link time per direction in the human tree (0 shows all nonzero values).
+        #[arg(long, value_name = "PCT", default_value_t = DEFAULT_THRESHOLD_PCT, value_parser = threshold_pct)]
+        int_threshold: f64,
         /// Include endpoint counts beside each human-readable periodic percentage.
         #[arg(long)]
         count: bool,
@@ -142,6 +160,8 @@ impl Cli {
         let view = self.command.as_ref().unwrap_or(match self.format {
             Format::Human => &View::Tree {
                 only: None,
+                iso_threshold: DEFAULT_THRESHOLD_PCT,
+                int_threshold: DEFAULT_THRESHOLD_PCT,
                 count: false,
                 breakdown: false,
                 hide_empty: false,
@@ -181,6 +201,8 @@ impl Cli {
             View::Share { reference, ports } => sharing::show(&mut out, &sample.usb, reference, ports)?,
             View::Tree {
                 only,
+                iso_threshold,
+                int_threshold,
                 count,
                 breakdown,
                 hide_empty,
@@ -205,6 +227,7 @@ impl Cli {
                     badges.as_ref(),
                     tree::Options {
                         only: kind,
+                        threshold_pct: [*iso_threshold, *int_threshold],
                         count: *count,
                         breakdown: *breakdown,
                         hide_empty: *hide_empty,

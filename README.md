@@ -8,6 +8,8 @@ generated:
   by: model:openai/gpt-6.2-astra
   at: 2026-11-22
 sources:
+  - resource: "opencode://ses_dde85c69effeEhytWF6f2yb2Il"
+    title: Default and configurable ISO and INT display thresholds in the USB tree
   - resource: "opencode://ses_deb3c408bffegbwNM54kKtkdHQ"
     title: PipeWire device formats, compact ALSA PCM modes, and comparing USB ports for bulk devices
   - resource: "opencode://ses_df49096ebffePMRJpFSL1zRxHl"
@@ -42,6 +44,7 @@ cargo run --release -- tree --only iso           # trace isochronous endpoints t
 cargo run --release -- tree --only int           # trace interrupt polling, including hub status
 cargo run --release -- tree --count              # include selected endpoint counts per direction
 cargo run --release -- tree --breakdown          # split modeled vs payload-only time
+cargo run --release -- tree --iso-threshold 0.1 --int-threshold 2
 cargo run --release -- tree --only bulk          # trace bulk endpoints, including card readers
 cargo run --release -- endpoints --only bulk     # address, direction and maximum packet size
 cargo run --release -- links                     # rank links by average modeled commitment
@@ -72,12 +75,14 @@ The tree lists vacant logical port numbers on each hub and root (`[empty ports: 
 A hub row describes two things: its own translators in brackets, and the link to its parent after `uplink:`. For example, a high-speed hub on `3-3` can forward X-Fi traffic without using any of its own translators when the X-Fi is plugged into a second hub on `3-3.4`:
 
 ```text
-├─ 3-3  USB 2.0 Hub [MTT]  480M  [TT 0 used / 4 total]  uplink: ISO 0.01% in / 0.49% out · INT <0.01% in · BULK 1 in / 1 out
-│  └─ 3-3.4  USB2.0 Hub  480M  [TT 1 used / 5 total · max 24.88% port 1]  uplink: ISO 0.01% in / 0.49% out · INT <0.01% in · BULK 1 in / 1 out
-│     ├─ 3-3.4.1  SB X-Fi Surround 5.1 Pro  12M  [TT port 1]  ISO 1.09% in / 23.68% out · INT 0.12% in
+├─ 3-3  USB 2.0 Hub [MTT]  480M  [TT 0 used / 4 total]  uplink: BULK 1 in / 1 out
+│  └─ 3-3.4  USB2.0 Hub  480M  [TT 1 used / 5 total · max 24.88% port 1]  uplink: BULK 1 in / 1 out
+│     ├─ 3-3.4.1  SB X-Fi Surround 5.1 Pro  12M  [TT port 1]  ISO 1.09% in / 23.68% out
 ```
 
 `TT used / total` counts independent translators serving attached slow devices, not occupied sockets. `max` is the busiest translator's **average** slow-side periodic time, including devices that share it. The badge describes the full topology even when `--only` filters the demand columns. Known-zero directions are omitted; `?` indicates unknown demand. Percentages combine modeled transaction time and any payload-only lower bounds; `--breakdown` shows the two parts separately. With `--count`, `INT 8.68% 5 in` means five selected interrupt IN endpoints together account for 8.68% on that link. BULK values are always counts.
+
+The human tree hides ISO and INT directions below **1% of link time** by default. Set `--iso-threshold PCT` and `--int-threshold PCT` independently; for example, `--int-threshold 0.1` shows the X-Fi's 0.12% INT demand. Use `0` to show every nonzero value. The cutoff uses the combined, unrounded value for each direction even with `--breakdown`. Unknown demand, BULK counts, TT badges, topology, and JSONL output are unaffected.
 
 `ISO` is **isochronous** demand, such as the audio packets on a USB DAC. `INT` is **interrupt** demand, such as a receiver's recurring mouse polls. Both compete for periodic time. In one snapshot the Keychron's five interrupt endpoints accounted for about **8.68% INT** on its own link, with no ISO endpoints. For the X-Fi, the same calculation gave **24.76% ISO** (audio and feedback) and **0.12% INT**. A **modeled** percentage estimates transaction time including overhead; a **payload-only lower bound** counts just the bytes at the link's speed. The TT slow-side figure describes the slow transactions serviced by that translator; the hub uplink has its own accounting.
 

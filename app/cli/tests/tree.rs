@@ -327,7 +327,10 @@ fn explicit_tree_jsonl_has_routes_and_default_jsonl_still_reports_links() {
     assert_eq!(row["data"]["number"], 1);
     let link = links.iter().find(|link| link["type"] == "link" && link["data"]["path"] == "2-2.2.1").unwrap();
     assert_eq!(row["data"]["link"], link["data"]);
-    assert_eq!(tree, sys.rows(&["tree", "--count", "--breakdown", "--format", "jsonl"]));
+    assert_eq!(
+        tree,
+        sys.rows(&["tree", "--count", "--breakdown", "--iso-threshold", "100", "--int-threshold", "0", "--format", "jsonl"]),
+    );
 }
 
 #[test]
@@ -429,7 +432,7 @@ fn nested_slow_devices_share_the_boundary_port_but_not_other_multi_tt_ports() {
     let uplink = port_line("2-2");
     let badge = tt_badge(uplink).unwrap();
     assert!(badge.contains("2 used / 12 total") && badge.contains("max 31.91% port 2"), "{badge}");
-    assert!(uplink.contains("uplink: ISO 0.86% out"), "{uplink}");
+    assert!(!uplink.contains("uplink:"), "{uplink}");
     assert_eq!(tt_badge(port_line("2-2.2")), Some("port 2"));
     assert_eq!(tt_badge(port_line("2-2.2.1")), Some("port 2"));
     assert_eq!(tt_badge(port_line("2-2.2.2")), Some("port 2"));
@@ -471,7 +474,9 @@ fn filtered_multi_tt_badge_includes_hidden_ports_and_their_maximum() {
     assert_eq!(tt_badge(node(&selected, "2-2.11")), Some("port 11"));
     let hub = node(&selected, "2-2");
     assert_eq!(tt_badge(hub), Some(badge));
-    assert_eq!(demand(hub), "INT 0.01% in");
+    assert_eq!(demand(hub), "");
+    let selected = sys.run(&["tree", "--only", "int", "--int-threshold", "0"]);
+    assert_eq!(demand(node(&selected, "2-2")), "INT 0.01% in");
 }
 
 fn port<'a>(rows: &'a [Value], path: &str) -> &'a Value {
@@ -508,27 +513,29 @@ fn link_models_bounds_and_unknowns_follow_their_endpoint_directions() {
 
     let tree = sys.run(&["tree"]);
     let mixed = node(&tree, "2-1.1");
-    assert_eq!(demand(mixed), "ISO 10.83% in / 5.74% out · INT 0.83% in / 3.53% out · BULK 1 in / 1 out");
+    assert_eq!(demand(mixed), "ISO 10.83% in / 5.74% out · INT 3.53% out · BULK 1 in / 1 out");
     assert!(!mixed.contains("[incomplete]"), "{mixed}");
     let unknown = node(&tree, "2-1.2");
     assert_eq!(demand(unknown), "INT ? out");
     assert!(unknown.contains("[incomplete]"), "{unknown}");
     let uplink = node(&tree, "2-1");
-    assert_eq!(demand(uplink), "ISO 0.53% in / 0.11% out · INT 0.01% in / (0.05% + ?) out · BULK 1 in / 1 out");
+    assert_eq!(demand(uplink), "INT (0.05% + ?) out · BULK 1 in / 1 out");
     assert!(tt_badge(uplink).unwrap().contains("max unknown"), "{uplink}");
     assert!(uplink.contains("[incomplete]"), "{uplink}");
 
-    let counted = sys.run(&["tree", "--only", "iso", "--count"]);
+    let counted = sys.run(&["tree", "--only", "iso", "--count", "--iso-threshold", "0"]);
     assert_eq!(demand(node(&counted, "2-1")), "ISO 0.53% 2 in / 0.11% 1 out");
 
-    let breakdown = sys.run(&["tree", "--count", "--breakdown"]);
+    let breakdown = sys.run(&["tree", "--count", "--breakdown", "--iso-threshold", "0.5%"]);
     assert_eq!(
         demand(node(&breakdown, "2-1")),
-        concat!(
-            "ISO (0.31% modeled + 0.21% payload) 2 in / 0.11% payload 1 out",
-            " · INT 0.01% payload 1 in / (0.05% payload + ?) 2 out",
-            " · BULK 1 in / 1 out",
-        ),
+        "ISO (0.31% modeled + 0.21% payload) 2 in · INT (0.05% payload + ?) 2 out · BULK 1 in / 1 out",
+    );
+
+    let breakdown = sys.run(&["tree", "--count", "--breakdown", "--int-threshold", "0"]);
+    assert_eq!(
+        demand(node(&breakdown, "2-1")),
+        "INT 0.01% payload 1 in / (0.05% payload + ?) 2 out · BULK 1 in / 1 out",
     );
     assert_eq!(demand(node(&breakdown, "2-1.2")), "INT ? 1 out");
 }
@@ -691,19 +698,37 @@ fn filtering_preserves_missing_ancestors_and_unknown_periodic_demand() {
 }
 
 #[test]
-fn known_zero_is_omitted_but_tiny_nonzero_periodic_demand_is_visible() {
+fn thresholds_apply_to_unrounded_directional_totals_and_zero_is_always_omitted() {
     let sys = Sysfs::new();
     sys.root_hub("usb2", None, "480");
     sys.audio("2-1", "0000");
     sys.peripheral("2-2", "Tiny commitment", &[("81", "09", "0001", "09")]);
+    sys.hub("2-3", "Single-TT hub", "480", "01");
+    // 300 B per ms each, or exactly 1% OUT altogether on the fast uplink.
+    sys.audio("2-3.1", "012c");
+    sys.audio("2-3.2", "012c");
+    // 599 B per ms IN rounds up to 1.00%, but is still below the cutoff.
+    sys.peripheral("2-3.3", "Capture", &[("81", "09", "0257", "01")]);
 
     let tree = sys.run(&["tree", "--only", "iso"]);
     let zero = node(&tree, "2-1");
     assert_eq!(demand(zero), "");
     assert!(!zero.contains("[incomplete]"), "{zero}");
-    assert_eq!(demand(node(&tree, "2-2")), "ISO <0.01% in");
+    assert_eq!(demand(node(&tree, "2-2")), "");
+    assert_eq!(demand(node(&tree, "2-3")), "ISO 1.00% out");
 
-    let tree = sys.run(&["tree", "--only", "iso", "--count", "--breakdown"]);
+    let tree = sys.run(&["tree", "--only", "iso", "--count", "--breakdown", "--iso-threshold", "0"]);
     assert_eq!(demand(node(&tree, "2-1")), "");
     assert_eq!(demand(node(&tree, "2-2")), "ISO <0.01% modeled 1 in");
+    assert_eq!(demand(node(&tree, "2-3")), "ISO 1.00% payload 1 in / 1.00% payload 2 out");
+}
+
+#[test]
+fn invalid_thresholds_are_rejected() {
+    let sys = Sysfs::new();
+    for value in ["--iso-threshold=-1", "--iso-threshold=NaN", "--int-threshold=inf", "--int-threshold=abc"] {
+        let output = sys.command().args(["tree", value]).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && stderr.contains("expected a finite, non-negative percentage"), "{value}: {stderr}");
+    }
 }
