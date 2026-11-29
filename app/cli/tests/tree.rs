@@ -311,7 +311,7 @@ fn empty_root_and_rootless_pci_host_can_be_hidden_but_idle_device_stays() {
 }
 
 #[test]
-fn root_rows_report_total_ports_and_controllers_report_pcie_links() {
+fn controllers_show_compact_pcie_links_without_cluttering_root_rows() {
     let sys = Sysfs::new();
     // Sibling logical roots (usb2, usb10) backed by one controller directory.
     sys.root_hub("usb2", Some("pci/0000:02:00.0"), "480");
@@ -329,13 +329,9 @@ fn root_rows_report_total_ports_and_controllers_report_pcie_links() {
     );
     // One root reports a port total distinct from its single occupied port.
     fs::write(pci_dir.join("usb2/maxchild"), "10").unwrap();
-    // An unidentified root with a single port, plus controllers whose PCIe
-    // data is missing, unparseable, or laneless.
-    sys.root_hub("usb3", None, "480");
-    fs::write(sys.0.join("devices/usb3/maxchild"), "1").unwrap();
+    // Controllers whose PCIe data is missing, unparseable, or laneless.
     sys.root_hub("usb20", Some("pci/0000:03:00.0"), "480");
     attrs(&sys.0.join("pci/0000:03:00.0"), &[("uevent", "PCI_ID=1022:43fd\n")]);
-    fs::write(sys.0.join("pci/0000:03:00.0/usb20/maxchild"), "1").unwrap();
     sys.root_hub("usb30", Some("pci/0000:04:00.0"), "480");
     attrs(
         &sys.0.join("pci/0000:04:00.0"),
@@ -349,13 +345,10 @@ fn root_rows_report_total_ports_and_controllers_report_pcie_links() {
 
     let tree = sys.run(&[]);
     let line = tree.lines().find(|l| l.starts_with("Controller 0000:02:00.0")).unwrap();
-    assert!(line.ends_with("[reported PCIe link: 8 GT/s ×4]"), "{line}");
-    assert_eq!(tree.matches("[reported PCIe link").count(), 1, "{tree}");
+    assert!(line.ends_with("[PCIe3 x4]"), "{line}");
+    assert_eq!(tree.matches("[PCIe").count(), 1, "{tree}");
     let usb2 = node(&tree, "usb2");
-    assert!(usb2.contains("[empty ports: 1,3,") && usb2.contains("  [10 root ports on 0000:02:00.0]"), "{usb2}");
-    assert!(node(&tree, "usb10").contains("  [12 root ports on 0000:02:00.0]"), "{tree}");
-    assert!(node(&tree, "usb3").contains("  [1 root port; controller unknown]"), "{tree}");
-    assert!(node(&tree, "usb20").contains("  [1 root port on 0000:03:00.0]"), "{tree}");
+    assert!(usb2.ends_with("[empty ports: 1,3,4,5,6,7,8,9,10]"), "{usb2}");
 
     let rows = sys.rows(&["tree", "--format", "jsonl"]);
     let data = |suffix: &str| {
@@ -378,17 +371,11 @@ fn root_rows_report_total_ports_and_controllers_report_pcie_links() {
     assert_eq!(root["data"]["device"]["max_ports"], 10);
     assert_eq!(root["data"]["controller"], data("pci/0000:02:00.0")["id"]);
 
-    // The root port total is Linux's maxchild, not the visible port count:
-    // it stays at 10 while empty labels and filtered-away siblings disappear.
-    let attached = sys.run(&["tree", "--hide-empty"]);
-    let usb2 = node(&attached, "usb2");
-    assert!(usb2.contains("  [10 root ports on 0000:02:00.0]"), "{attached}");
-    assert!(!usb2.contains("empty ports"), "{usb2}");
-    assert!(node(&attached, "usb10").contains("  [12 root ports on 0000:02:00.0]"), "{attached}");
-    assert!(!attached.contains("controller unknown"), "{attached}");
-    let iso = sys.run(&["tree", "--only", "iso"]);
-    assert!(node_line(&iso, "10-1").is_none(), "{iso}");
-    assert!(node(&iso, "usb2").contains("  [10 root ports on 0000:02:00.0]"), "{iso}");
+    for args in [&["tree", "--hide-empty"][..], &["tree", "--only", "iso"]] {
+        let filtered = sys.run(args);
+        assert!(filtered.contains("[PCIe3 x4]"), "{filtered}");
+        assert!(node(&filtered, "usb2").ends_with("480M"), "{filtered}");
+    }
 }
 
 #[test]

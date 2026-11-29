@@ -66,11 +66,7 @@ for view in tree explain watch; do ln -s isols "isols-$view"; done
 
 Use paths from **your** tree for `explain`. Link estimates are averages of selected maximum demand. They do not measure actual traffic or establish admission headroom.
 
-### Reading controller ownership in the tree
-
-`usb1  480M  …  [10 root ports on 0000:02:00.0]` means that `1-1` through `1-10` all belong to **one** host controller. The count is the root hub's total, not the number of occupied ports, visible rows, or accessible sockets. A controller can own more than one logical root hub: on the example host, `usb2` is the SuperSpeed side of the same controller as `usb1`.
-
-Two different root ports use separate USB links but can still compete for controller or host bandwidth. Two devices under the same downstream hub also share that hub's uplink. When sysfs exposes the controller's current PCIe link rate and width, the tree prints both (for example, `[reported PCIe link: 8 GT/s ×4]`). Those are kernel-reported link parameters, not a throughput measurement or a map of every shared host bottleneck.
+All root hubs and ports under one `Controller` heading use that controller. Separate root ports have separate USB links, but can still compete for controller or host bandwidth. A badge like `[PCIe3 x4]` shows the controller's current PCIe link as reported by Linux, not a throughput measurement.
 
 ### Reading endpoint types and directions in the tree
 
